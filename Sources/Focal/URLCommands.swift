@@ -28,6 +28,8 @@ enum URLCommands {
             if focus.peeking { focus.endPeek() } else { focus.beginPeek(duration: number("seconds", "duration") ?? 3) }
         case "mode":
             if let m = FocusMode(rawValue: (q["value"] ?? q["mode"] ?? "").lowercased()) { prefs.mode = m } else { focus.switchMode() }
+        case "pin": focus.togglePinUnderCursor()
+        case "unpin-all", "unpinall", "clear-pins": focus.clearPinned()
         case "deep": prefs.mode = .deep
         case "ambient": prefs.mode = .ambient
         case "blur":

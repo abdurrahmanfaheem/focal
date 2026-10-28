@@ -31,4 +31,4 @@ Builds are ad-hoc signed, so after a rebuild you may need to toggle Focal off/on
 
 `focal://toggle`, `on`, `off`, `peek?seconds=3`, `mode?value=deep|ambient`, `blur?radius=30`,
 `monochrome?amount=1`, `grain?amount=0.3`, `tint?preset=warm` / `tint?hex=FF8800&opacity=0.2`,
-`screens?mode=perScreen|global`, `appwide?enabled=toggle`, `exclude[?bundle=…]`, `include?bundle=…`, `settings`.
+`screens?mode=perScreen|global`, `appwide?enabled=toggle`, `pin`, `unpin-all`, `exclude[?bundle=…]`, `include?bundle=…`, `settings`.

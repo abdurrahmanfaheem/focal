@@ -425,6 +425,8 @@ private struct AboutPage: View {
     private let commands: [(String, String)] = [
         ("focal://toggle", "Turn focus on or off (also on, off)"),
         ("focal://peek?seconds=3", "Reveal everything briefly"),
+        ("focal://pin", "Pin / unpin the window under the pointer"),
+        ("focal://unpin-all", "Release every pinned window"),
         ("focal://mode?value=ambient", "deep or ambient"),
         ("focal://blur?radius=30", "Blur radius, 0 to disable blur"),
         ("focal://monochrome?amount=1", "0 to 1"),

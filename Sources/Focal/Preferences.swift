@@ -106,12 +106,14 @@ enum TintPreset: String, CaseIterable, Identifiable {
 // MARK: - Shortcuts
 
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
-    case toggle, peek, switchMode, toggleExclude, toggleAppWide, openSettings
+    case toggle, peek, togglePin, clearPins, switchMode, toggleExclude, toggleAppWide, openSettings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .toggle: return "Toggle Focus"
         case .peek: return "Peek (hold)"
+        case .togglePin: return "Pin Window Under Pointer"
+        case .clearPins: return "Unpin All Windows"
         case .switchMode: return "Switch Deep / Ambient"
         case .toggleExclude: return "Ignore Current App"
         case .toggleAppWide: return "Highlight All App Windows"
@@ -122,6 +124,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .toggle: return "Turn the blur on or off."
         case .peek: return "Reveal everything while the keys are held."
+        case .togglePin: return "Keep the window under the pointer in focus too. Press again to unpin."
+        case .clearPins: return "Release every pinned window at once."
         case .switchMode: return "Flip between the two focus modes."
         case .toggleExclude: return "Add or remove the frontmost app from Ignored Apps."
         case .toggleAppWide: return "Keep every window of the active app in focus."
@@ -269,10 +273,22 @@ final class Preferences: ObservableObject {
 
         excludedApps = d.stringArray(forKey: "excludedApps") ?? ["com.apple.finder"]
         appGroups = Self.load("appGroups") ?? []
-        shortcuts = Self.load("shortcuts") ?? [
-            ShortcutAction.toggle.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_F), modifiers: UInt32(controlKey | optionKey | cmdKey)),
-            ShortcutAction.peek.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | optionKey | cmdKey)),
+        let hyper = UInt32(controlKey | optionKey | cmdKey)
+        let pinDefault = Shortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: hyper)
+        var keys: [String: Shortcut] = Self.load("shortcuts") ?? [
+            ShortcutAction.toggle.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_F), modifiers: hyper),
+            ShortcutAction.peek.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: hyper),
+            ShortcutAction.togglePin.rawValue: pinDefault,
         ]
+        // Give existing setups the new pin shortcut once, unless that combo is already taken.
+        if !UserDefaults.standard.bool(forKey: "addedPinShortcut") {
+            UserDefaults.standard.set(true, forKey: "addedPinShortcut")
+            if keys[ShortcutAction.togglePin.rawValue] == nil, !keys.values.contains(pinDefault) {
+                keys[ShortcutAction.togglePin.rawValue] = pinDefault
+                if let data = try? JSONEncoder().encode(keys) { UserDefaults.standard.set(data, forKey: "shortcuts") }
+            }
+        }
+        shortcuts = keys
 
         menuBarClick = Self.enumValue("menuBarClick", .toggle)
         showDockIcon = d.object(forKey: "showDockIcon") as? Bool ?? false

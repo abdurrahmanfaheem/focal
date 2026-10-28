@@ -88,7 +88,9 @@ final class OverlayView: NSView {
     private let revealMask = CAShapeLayer()
 
     private(set) var holes: [CGRect] = []
-    private var extraHoles: [CGRect] = []
+    /// Regions that stay clear even though their windows sit below the blur: pinned windows and
+    /// (optionally) the Stage Manager strip. Already reduced to the parts actually visible.
+    private var clearRegion: CGPath = CGMutablePath()
     private var style = OverlayStyle()
     private var revealToken = 0
     private let cornerRadius: CGFloat = 12
@@ -151,7 +153,7 @@ final class OverlayView: NSView {
         for l in [revealLayer, ambientLayer, holeLayer, backdrop, tintLayer, grainLayer, holeMask, revealMask] {
             l.frame = box
         }
-        holeMask.path = maskPath(extraHoles)
+        holeMask.path = maskPath([], clear: clearRegion)
         CATransaction.commit()
         updateAmbient(animated: false, duration: 0)
     }
@@ -186,15 +188,16 @@ final class OverlayView: NSView {
     /// Records where the focused windows are (view coordinates, front-to-back). No hole is cut for
     /// them: the overlay sits directly beneath them, so they already cover it. Leaving the blur
     /// solid means a window being dragged never exposes a sharp gap behind it.
-    func setFocus(_ rects: [CGRect], extra: [CGRect]) {
-        if rects == holes, extra == extraHoles { return }
-        let extraChanged = extra != extraHoles
+    func setFocus(_ rects: [CGRect], clear: CGPath) {
+        if rects == holes, clear == clearRegion { return }
+        let clearChanged = clear != clearRegion
         holes = rects
-        extraHoles = extra
-        if extraChanged {
+        clearRegion = clear
+        if clearChanged {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            holeMask.path = maskPath(extra)
+            holeMask.removeAnimation(forKey: "glide")
+            holeMask.path = maskPath([], clear: clear)
             CATransaction.commit()
         }
         updateAmbient(animated: false, duration: 0)
@@ -202,20 +205,20 @@ final class OverlayView: NSView {
 
     /// Optional glide between windows: a temporary clear shape travels from the old window to the
     /// new one, then disappears (the new window covers that spot anyway).
-    func glide(from: [CGRect], to rects: [CGRect], extra: [CGRect], duration: Double) {
+    func glide(from: [CGRect], to rects: [CGRect], clear: CGPath, duration: Double) {
         let (a, b) = Self.pair(from, rects)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let anim = CABasicAnimation(keyPath: "path")
-        anim.fromValue = maskPath(a + extra)
-        anim.toValue = maskPath(b + extra)
+        anim.fromValue = maskPath(a, clear: clear)
+        anim.toValue = maskPath(b, clear: clear)
         anim.duration = duration
         anim.timingFunction = Motion.glide
-        holeMask.path = maskPath(extra)
+        holeMask.path = maskPath([], clear: clear)
         holeMask.add(anim, forKey: "glide")
         CATransaction.commit()
         holes = rects
-        extraHoles = extra
+        clearRegion = clear
         updateAmbient(animated: true, duration: duration)
     }
 
@@ -228,9 +231,11 @@ final class OverlayView: NSView {
         return (a, b)
     }
 
-    private func maskPath(_ rects: [CGRect]) -> CGPath {
+    /// Even-odd mask: the outer rect is blurred, every shape inside it is a clear cut-out.
+    private func maskPath(_ rects: [CGRect], clear: CGPath) -> CGPath {
         let p = CGMutablePath()
         Self.addRounded(p, box.insetBy(dx: -4, dy: -4), 0)
+        if !clear.isEmpty { p.addPath(clear) }
         for r in rects { Self.addRounded(p, r, cornerRadius) }
         return p
     }

@@ -70,6 +70,11 @@ final class StatusBarController: NSObject {
         }
         menu.addItem(.separator())
 
+        if !focus.pinned.isEmpty {
+            let n = focus.pinned.count
+            menu.addItem(entry("Unpin \(n) Window\(n == 1 ? "" : "s")", "pin.slash", #selector(clearPins)))
+        }
+
         let appWide = entry("Highlight All App Windows", "macwindow.on.rectangle", #selector(toggleAppWide))
         appWide.state = prefs.appWide ? .on : .off
         menu.addItem(appWide)
@@ -104,6 +109,7 @@ final class StatusBarController: NSObject {
         if let raw = sender.representedObject as? String, let m = FocusMode(rawValue: raw) { prefs.mode = m }
     }
     @objc private func toggleAppWide() { prefs.appWide.toggle() }
+    @objc private func clearPins() { focus.clearPinned() }
     @objc private func toggleExclude() { focus.toggleExcludeFrontApp() }
     @objc private func openSettings() { SettingsWindowController.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }

@@ -18,6 +18,13 @@ final class FocusController {
     private var quickReveal = false
     private var lastTopID: CGWindowID?
     private var raisedPID: pid_t?
+    private var raiseWaitStart: TimeInterval = 0
+
+    /// Each app's main-window frame as last reported by Accessibility. Queried off the main thread
+    /// so a busy app (one that's mid-activation) can never stall a focus switch.
+    private var axMainCache: [pid_t: CGRect] = [:]
+    private var axPending: Set<pid_t> = []
+    private let axQueue = DispatchQueue(label: "focal.ax", qos: .userInteractive)
     private var raisedAt: TimeInterval = 0
     private let ax = AXWatcher()
     private var bag = Set<AnyCancellable>()
@@ -28,6 +35,10 @@ final class FocusController {
     private var remembered: [CGDirectDisplayID: [CGWindowID]] = [:]
     private var lastStyle: OverlayStyle?
     private var lastActive: Bool?
+
+    /// Windows the user pinned into focus alongside whatever is active (this session only).
+    private(set) var pinned: Set<CGWindowID> = []
+    private static let windowCornerRadius: CGFloat = 14
 
     private(set) var peeking = false
     private var cornerPeeking = false
@@ -166,6 +177,7 @@ final class FocusController {
         input.onMouseDown = { [weak self] in
             guard let self else { return }
             if self.peekEndsOnClick { self.endPeek() }
+            self.raiseWaitStart = 0
             self.armWatchdog()
             // Catch the clicked window the moment it's raised rather than waiting for activation.
             self.scheduleRefresh(animated: true)
@@ -193,6 +205,7 @@ final class FocusController {
     }
 
     private func frontAppChanged() {
+        raiseWaitStart = 0
         armWatchdog()
         watchFrontApp()
         scheduleRefresh(animated: true)
@@ -269,6 +282,32 @@ final class FocusController {
         guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
               id != Bundle.main.bundleIdentifier else { return }
         prefs.toggleExcluded(id)
+    }
+
+    /// Pins (or unpins) the window under the pointer so it stays sharp next to the active one.
+    func togglePinUnderCursor() {
+        let p = NSEvent.mouseLocation
+        guard let w = WindowList.onScreen(ignoring: overlayIDs).first(where: { $0.layer == 0 && $0.frame.contains(p) }) else {
+            NSSound.beep()
+            return
+        }
+        let name = NSRunningApplication(processIdentifier: w.pid)?.localizedName ?? w.owner
+        if pinned.remove(w.id) == nil {
+            pinned.insert(w.id)
+            HUD.show(symbol: "pin.fill", text: "\(name) pinned", near: p)
+        } else {
+            HUD.show(symbol: "pin.slash", text: "\(name) unpinned", near: p)
+        }
+        onStateChange?()
+        refresh(animated: false)
+    }
+
+    func clearPinned() {
+        guard !pinned.isEmpty else { return }
+        pinned.removeAll()
+        HUD.show(symbol: "pin.slash", text: "All windows unpinned", near: NSEvent.mouseLocation)
+        onStateChange?()
+        refresh(animated: false)
     }
 
     func beginPeek(untilReleaseOf flag: NSEvent.ModifierFlags? = nil, endsOnClick: Bool = false, duration: TimeInterval? = nil) {
@@ -396,6 +435,22 @@ final class FocusController {
 
         let stage: [WindowInfo] = (!prefs.blurStageManager && StageManager.isEnabled)
             ? windows.filter { $0.owner == "WindowManager" } : []
+        prunePinned(onScreen: normal)
+        let keepIDs = Set(keep.map(\.id))
+
+        // The app is active but macOS hasn't brought its window forward yet. Re-layering now would
+        // flash it sharp behind the old window, so check again next frame (for at most ~⅓ s).
+        if let first = keep.first, let index = normal.firstIndex(where: { $0.id == first.id }),
+           normal[..<index].contains(where: { !keepIDs.contains($0.id) && !pinned.contains($0.id) && $0.frame.intersects(first.frame) }) {
+            let now = CACurrentMediaTime()
+            if raiseWaitStart == 0 { raiseWaitStart = now }
+            if now - raiseWaitStart < 0.35 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in self?.scheduleRefresh(animated: animated) }
+                return
+            }
+        } else {
+            raiseWaitStart = 0
+        }
 
         for (display, overlay) in overlays {
             var focus = keep.filter { displayID(for: $0.frame) == display }
@@ -409,16 +464,57 @@ final class FocusController {
             // Lowest focused window on this display; everything from it upward stays sharp.
             let anchor = focus.last?.id ?? keep.first?.id
             let holes = focus.map { overlay.local($0.frame) }
-            let extra = stage.filter { $0.frame.intersects(overlay.frame) }.map { overlay.local($0.frame) }
-            apply(overlay, anchor: anchor, ids: focus.map(\.id), holes: holes, extra: extra,
+            let clear = clearRegion(for: overlay, normal: normal, keepIDs: keepIDs, stage: stage)
+            apply(overlay, anchor: anchor, ids: focus.map(\.id), holes: holes, clear: clear,
                   byID: byID, animated: animated, cursor: cursor, effect: effect)
         }
     }
 
-    private func apply(_ o: OverlayWindow, anchor: CGWindowID?, ids: [CGWindowID], holes: [CGRect], extra: [CGRect],
+    /// Clear cut-outs for windows that sit *below* the blur but should stay sharp: pinned windows
+    /// (minus whatever unpinned windows overlap them from above) and the Stage Manager strip.
+    private func clearRegion(for overlay: OverlayWindow, normal: [WindowInfo], keepIDs: Set<CGWindowID>,
+                             stage: [WindowInfo]) -> CGPath {
+        var region: CGPath = CGMutablePath()
+        func add(_ p: CGPath) { region = region.isEmpty ? p : region.union(p) }
+
+        for s in stage where s.frame.intersects(overlay.frame) {
+            add(CGPath(rect: overlay.local(s.frame), transform: nil))
+        }
+        guard !pinned.isEmpty else { return region }
+
+        for (i, w) in normal.enumerated()
+        where pinned.contains(w.id) && !keepIDs.contains(w.id) && w.frame.intersects(overlay.frame) {
+            let r = overlay.local(w.frame)
+            let radius = min(Self.windowCornerRadius, r.width / 2, r.height / 2)
+            var visible: CGPath = CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            for above in normal[..<i]
+            where !keepIDs.contains(above.id) && !pinned.contains(above.id) && above.frame.intersects(w.frame) {
+                visible = visible.subtracting(CGPath(rect: overlay.local(above.frame), transform: nil))
+            }
+            add(visible)
+        }
+        return region
+    }
+
+    /// Forgets pinned windows that have been closed (windows on other Spaces are kept).
+    private func prunePinned(onScreen normal: [WindowInfo]) {
+        guard !pinned.isEmpty else { return }
+        let visible = Set(normal.map(\.id))
+        var changed = false
+        for id in pinned.subtracting(visible) {
+            let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+            if info?.isEmpty ?? true {
+                pinned.remove(id)
+                changed = true
+            }
+        }
+        if changed { onStateChange?() }
+    }
+
+    private func apply(_ o: OverlayWindow, anchor: CGWindowID?, ids: [CGWindowID], holes: [CGRect], clear: CGPath,
                        byID: [CGWindowID: WindowInfo], animated: Bool, cursor: CGPoint, effect: RevealEffect) {
         if !o.isRevealed {
-            o.overlayView.setFocus(holes, extra: extra)
+            o.overlayView.setFocus(holes, clear: clear)
             o.setFocus(anchor: anchor, holeIDs: ids)
             o.show(effect: quickReveal ? .fade : effect, cursor: cursor, duration: quickReveal ? 0.18 : 0.5)
             return
@@ -429,15 +525,17 @@ final class FocusController {
             // Start the travelling clear shape on the previous windows (still above us, so it's
             // invisible), commit it, then slide the overlay under the new anchor.
             let from = zip(o.holeIDs, o.overlayView.holes).map { id, old in byID[id].map { o.local($0.frame) } ?? old }
-            o.overlayView.glide(from: from, to: holes, extra: extra, duration: prefs.transitionDuration)
+            o.overlayView.glide(from: from, to: holes, clear: clear, duration: prefs.transitionDuration)
             CATransaction.flush()
             o.setFocus(anchor: anchor, holeIDs: ids)
             o.place(below: anchor)
         } else {
-            // Instant: the previous window drops under the blur in the same frame.
+            // Instant: the previous window drops under the blur in the same frame. Commit the mask
+            // first so a pinned window that just lost focus is already cut out when it drops below.
+            o.overlayView.setFocus(holes, clear: clear)
+            CATransaction.flush()
             o.setFocus(anchor: anchor, holeIDs: ids)
             o.place(below: anchor)
-            o.overlayView.setFocus(holes, extra: extra)
         }
     }
 
@@ -472,7 +570,8 @@ final class FocusController {
     private func focusedWindows(of pid: pid_t, in normal: [WindowInfo]) -> [WindowInfo] {
         let mine = normal.filter { $0.pid == pid }
         guard !mine.isEmpty else { return [] }
-        if let main = AXWindows.mainWindowFrame(pid: pid),
+        requestMainWindow(of: pid)
+        if let main = axMainCache[pid],
            let index = mine.firstIndex(where: { $0.frame.roughlyEquals(main) }) {
             return Array(mine[...index])
         }
@@ -492,6 +591,23 @@ final class FocusController {
             index += 1
         }
         return Array(run[...index])
+    }
+
+    /// Refreshes the cached main-window frame in the background; re-runs focus only if it changed.
+    private func requestMainWindow(of pid: pid_t) {
+        guard pid != getpid(), !axPending.contains(pid) else { return }
+        axPending.insert(pid)
+        axQueue.async { [weak self] in
+            let frame = AXWindows.mainWindowFrame(pid: pid)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.axPending.remove(pid)
+                if self.axMainCache[pid] != frame {
+                    self.axMainCache[pid] = frame
+                    self.scheduleRefresh(animated: false)
+                }
+            }
+        }
     }
 
     private func focusPIDs(_ front: NSRunningApplication?) -> Set<pid_t> {
