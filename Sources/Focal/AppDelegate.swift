@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar = StatusBarController()
         focus.onStateChange = { [weak self] in self?.statusBar?.updateIcon() }
         focus.start()
+        TimerBubbles.shared.start()
 
         prefs.$shortcuts
             .sink { [weak self] in self?.registerHotKeys($0) }
@@ -65,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .toggle: focus.toggle()
         case .togglePin: focus.togglePinUnderCursor()
         case .clearPins: focus.clearPinned()
+        case .newTimer: statusBar?.showTimerCreator()
         case .switchMode: focus.switchMode()
         case .toggleExclude: focus.toggleExcludeFrontApp()
         case .toggleAppWide: prefs.appWide.toggle()
@@ -111,4 +113,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showSettings() { SettingsWindowController.shared.show() }
+
+    func showTimerCreator() { statusBar?.showTimerCreator() }
 }

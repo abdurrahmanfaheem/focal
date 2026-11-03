@@ -28,6 +28,13 @@ enum URLCommands {
             if focus.peeking { focus.endPeek() } else { focus.beginPeek(duration: number("seconds", "duration") ?? 3) }
         case "mode":
             if let m = FocusMode(rawValue: (q["value"] ?? q["mode"] ?? "").lowercased()) { prefs.mode = m } else { focus.switchMode() }
+        case "timer":
+            if let m = number("minutes", "min", "duration") {
+                let theme = TimerTheme(rawValue: (q["color"] ?? q["colour"] ?? q["theme"] ?? "").lowercased()) ?? TimerStore.shared.lastTheme
+                TimerStore.shared.start(duration: m * 60, task: q["task"] ?? "", theme: theme)
+            } else {
+                (NSApp.delegate as? AppDelegate)?.showTimerCreator()
+            }
         case "pin": focus.togglePinUnderCursor()
         case "unpin-all", "unpinall", "clear-pins": focus.clearPinned()
         case "deep": prefs.mode = .deep

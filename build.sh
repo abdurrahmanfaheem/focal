@@ -28,6 +28,11 @@ for arg in "$@"; do
   esac
 done
 for arg in "$@"; do
-  [ "$arg" = "--run" ] && { pkill -x Focal 2>/dev/null || true; open "$APP"; }
+  if [ "$arg" = "--run" ]; then
+    pkill -x Focal 2>/dev/null || true
+    # Wait for the old copy to fully quit, or macOS refuses the launch (error -600).
+    for _ in $(seq 1 50); do pgrep -x Focal >/dev/null || break; sleep 0.1; done
+    open "$APP"
+  fi
 done
 exit 0

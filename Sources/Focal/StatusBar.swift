@@ -1,9 +1,14 @@
 import AppKit
 
-final class StatusBarController: NSObject {
+final class StatusBarController: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let prefs = Preferences.shared
     private let focus = FocusController.shared
+    private let timers = TimerStore.shared
+
+    /// Timer rows in the open menu, refreshed live so their countdowns tick while it's open.
+    private var timerRows: [(id: UUID, item: NSMenuItem)] = []
+    private var menuTicker: Timer?
 
     override init() {
         super.init()
@@ -36,10 +41,10 @@ final class StatusBarController: NSObject {
 
     @objc private func clicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        let wantsMenu = event?.type == .rightMouseUp
-            || event?.modifierFlags.contains(.control) == true
-            || event?.modifierFlags.contains(.option) == true
-        if wantsMenu {
+        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        if event?.modifierFlags.contains(.option) == true, !wantsMenu {
+            showTimerCreator()
+        } else if wantsMenu {
             showMenu()
         } else if prefs.menuBarClick == .toggle {
             focus.toggle()
@@ -49,7 +54,9 @@ final class StatusBarController: NSObject {
     }
 
     private func showMenu() {
-        item.menu = buildMenu()
+        let menu = buildMenu()
+        menu.delegate = self
+        item.menu = menu
         item.button?.performClick(nil)
         item.menu = nil
     }
@@ -88,6 +95,12 @@ final class StatusBarController: NSObject {
         }
         menu.addItem(.separator())
 
+        let timer = entry("New Timer…", "timer", #selector(newTimer))
+        timer.toolTip = "Tip: ⌥-click the menu bar icon"
+        menu.addItem(timer)
+        addTimerRows(to: menu)
+        menu.addItem(.separator())
+
         let settings = entry("Settings…", "gearshape", #selector(openSettings))
         settings.keyEquivalent = ","
         menu.addItem(settings)
@@ -96,6 +109,92 @@ final class StatusBarController: NSObject {
         menu.addItem(quit)
         return menu
     }
+
+    // MARK: Timers
+
+    private func addTimerRows(to menu: NSMenu) {
+        timerRows.removeAll()
+        let list = timers.timers
+        guard !list.isEmpty else { return }
+        for t in list {
+            let row = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            row.image = Self.dot(t.theme.nsColor)
+            let sub = NSMenu()
+            if t.finished {
+                sub.addItem(timerEntry("Add 5 Minutes", "plus", #selector(addFive(_:)), t.id))
+                sub.addItem(timerEntry("Dismiss", "checkmark", #selector(cancelTimer(_:)), t.id))
+            } else {
+                sub.addItem(timerEntry(t.isPaused ? "Resume" : "Pause", t.isPaused ? "play.fill" : "pause.fill",
+                                       #selector(pauseTimer(_:)), t.id))
+                sub.addItem(timerEntry("Add 5 Minutes", "plus", #selector(addFive(_:)), t.id))
+                sub.addItem(.separator())
+                sub.addItem(timerEntry("Cancel Timer", "xmark", #selector(cancelTimer(_:)), t.id))
+            }
+            row.submenu = sub
+            menu.addItem(row)
+            timerRows.append((t.id, row))
+        }
+        if list.count > 1 {
+            menu.addItem(entry("Cancel All Timers", "xmark.circle", #selector(cancelAllTimers)))
+        }
+        refreshTimerRows()
+    }
+
+    private func refreshTimerRows() {
+        let now = Date()
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular)
+        for (id, row) in timerRows {
+            guard let t = timers.timers.first(where: { $0.id == id }) else { continue }
+            let time: String
+            if t.finished { time = "Done" }
+            else {
+                let clock = TimeFormat.clock(t.remaining(at: now), longForm: t.duration >= 3600)
+                time = t.isPaused ? "\(clock)  (paused)" : clock
+            }
+            let title = t.task.isEmpty ? time : "\(time)   \(t.task)"
+            row.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard !timerRows.isEmpty else { return }
+        let ticker = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshTimerRows() }
+        RunLoop.main.add(ticker, forMode: .common)   // keeps ticking while the menu is tracking
+        menuTicker = ticker
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuTicker?.invalidate()
+        menuTicker = nil
+        timerRows.removeAll()
+    }
+
+    private func timerEntry(_ title: String, _ symbol: String, _ action: Selector, _ id: UUID) -> NSMenuItem {
+        let e = entry(title, symbol, action)
+        e.representedObject = id
+        return e
+    }
+
+    private static func dot(_ color: NSColor) -> NSImage {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 3.5, dy: 3.5)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    @objc private func pauseTimer(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { timers.togglePause(id) }
+    }
+    @objc private func addFive(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { timers.addTime(id, 300) }
+    }
+    @objc private func cancelTimer(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { timers.remove(id) }
+    }
+    @objc private func cancelAllTimers() { timers.removeAll() }
 
     private func entry(_ title: String, _ symbol: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -111,6 +210,13 @@ final class StatusBarController: NSObject {
     @objc private func toggleAppWide() { prefs.appWide.toggle() }
     @objc private func clearPins() { focus.clearPinned() }
     @objc private func toggleExclude() { focus.toggleExcludeFrontApp() }
+    @objc private func newTimer() {
+        // Let the menu finish closing before the popover anchors to the same button.
+        DispatchQueue.main.async { [weak self] in self?.showTimerCreator() }
+    }
+
+    func showTimerCreator() { TimerCreator.shared.toggle(from: item.button) }
+
     @objc private func openSettings() { SettingsWindowController.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

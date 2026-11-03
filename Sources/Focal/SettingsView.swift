@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, appearance, behavior, gestures, shortcuts, rules, about
+    case general, appearance, behavior, gestures, shortcuts, rules, timers, about
     var id: String { rawValue }
 
     var title: String {
@@ -14,6 +14,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .gestures: return "Gestures"
         case .shortcuts: return "Shortcuts"
         case .rules: return "Rules"
+        case .timers: return "Timers"
         case .about: return "About"
         }
     }
@@ -26,6 +27,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .gestures: return "cursorarrow.motionlines"
         case .shortcuts: return "command"
         case .rules: return "checklist"
+        case .timers: return "timer"
         case .about: return "info"
         }
     }
@@ -38,6 +40,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .gestures: return .orange
         case .shortcuts: return .pink
         case .rules: return .green
+        case .timers: return .teal
         case .about: return .secondary
         }
     }
@@ -64,6 +67,7 @@ struct SettingsView: View {
                 case .gestures: GesturesPage()
                 case .shortcuts: ShortcutsPage()
                 case .rules: RulesPage()
+                case .timers: TimersPage()
                 case .about: AboutPage()
                 }
             }
@@ -421,10 +425,60 @@ private struct GroupEditor: View {
     }
 }
 
+private struct TimersPage: View {
+    @ObservedObject private var store = TimerStore.shared
+    @EnvironmentObject var prefs: Preferences
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("New timer") {
+                    Text(prefs.shortcuts[ShortcutAction.newTimer.rawValue].map { "⌥-click the menu bar icon or \($0.display)" }
+                         ?? "⌥-click the menu bar icon")
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Play a sound when a timer finishes", isOn: $store.playSound)
+            } footer: {
+                Text("Timers float above everything — the blur never covers them. Drag a bubble and it snaps to the nearest corner; click it to pause or cancel.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Running") {
+                if store.timers.isEmpty {
+                    Text("No timers").foregroundStyle(.secondary)
+                }
+                ForEach(store.timers) { t in
+                    HStack(spacing: 10) {
+                        Circle().fill(t.theme.color).frame(width: 10, height: 10)
+                        Text(t.task.isEmpty ? "Timer" : t.task).lineLimit(1)
+                        Spacer()
+                        Text(t.finished ? "Done" : TimeFormat.clock(t.remaining(at: store.now), longForm: t.duration >= 3600))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button { store.remove(t.id) } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Cancel")
+                    }
+                }
+                if !store.timers.isEmpty {
+                    HStack {
+                        Spacer()
+                        Button("Cancel All") { store.removeAll() }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 private struct AboutPage: View {
     private let commands: [(String, String)] = [
         ("focal://toggle", "Turn focus on or off (also on, off)"),
         ("focal://peek?seconds=3", "Reveal everything briefly"),
+        ("focal://timer?minutes=25&task=Write&color=green", "Start a timer (or just focal://timer for the popup)"),
         ("focal://pin", "Pin / unpin the window under the pointer"),
         ("focal://unpin-all", "Release every pinned window"),
         ("focal://mode?value=ambient", "deep or ambient"),
