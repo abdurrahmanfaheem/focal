@@ -49,6 +49,9 @@ private struct TimerCreatorView: View {
     @State private var endTime: Date
     @State private var task = ""
     @State private var theme: TimerTheme
+    @State private var sound: TimerSound
+    @State private var alert: AlertRepeat
+    @State private var alertCount: Int
     @FocusState private var taskFocused: Bool
 
     private static let presets = [5, 10, 15, 25, 45, 60]
@@ -58,6 +61,9 @@ private struct TimerCreatorView: View {
         let store = TimerStore.shared
         _minutes = State(initialValue: store.lastMinutes)
         _theme = State(initialValue: store.lastTheme)
+        _sound = State(initialValue: store.lastSound)
+        _alert = State(initialValue: store.lastAlert)
+        _alertCount = State(initialValue: store.lastAlertCount)
         // Default end time: the next quarter hour that's at least 10 minutes away.
         let cal = Calendar.current
         let soon = Date().addingTimeInterval(10 * 60)
@@ -120,6 +126,8 @@ private struct TimerCreatorView: View {
                 Spacer()
             }
 
+            soundRow
+
             Button(action: start) {
                 Text("Start \(TimeFormat.short(seconds)) Timer")
                     .frame(maxWidth: .infinity)
@@ -130,8 +138,14 @@ private struct TimerCreatorView: View {
             .keyboardShortcut(.defaultAction)
         }
         .padding(16)
-        .frame(width: 310)
+        .frame(width: 330)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { DispatchQueue.main.async { taskFocused = true } }
+        // Remember choices as soon as they're made, not only when a timer is started.
+        .onChange(of: sound) { _, new in store.lastSound = new }
+        .onChange(of: theme) { _, new in store.lastTheme = new }
+        .onChange(of: alert) { _, new in store.lastAlert = new }
+        .onChange(of: alertCount) { _, new in store.lastAlertCount = new }
     }
 
     private var howMuch: some View {
@@ -175,11 +189,72 @@ private struct TimerCreatorView: View {
         }
     }
 
+    private var soundRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "bell").foregroundStyle(.secondary)
+                Menu {
+                    Section("Calm") {
+                        ForEach(TimerSound.synthesised) { soundItem($0) }
+                    }
+                    Section("System") {
+                        ForEach(TimerSound.system) { soundItem($0) }
+                    }
+                } label: {
+                    Text(sound.title)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Button { SoundPlayer.audition(sound) } label: {
+                    Image(systemName: "play.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Preview")
+                Spacer(minLength: 0)
+            }
+
+            // A compact dropdown (not a segmented control) so this row always fits the popup.
+            HStack(spacing: 8) {
+                Image(systemName: "repeat").foregroundStyle(.secondary)
+                Menu {
+                    ForEach(AlertRepeat.allCases) { a in
+                        Button {
+                            alert = a
+                        } label: {
+                            if a == alert { Label(a.title, systemImage: "checkmark") } else { Text(a.title) }
+                        }
+                    }
+                } label: {
+                    Text(alert == .once ? "Play once" : alert == .times ? "Repeat" : "Until stopped")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                if alert == .times {
+                    Stepper(value: $alertCount, in: 2...20) {
+                        Text("\(alertCount) times").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .fixedSize()
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// Choosing a sound also plays a short preview of it.
+    private func soundItem(_ s: TimerSound) -> some View {
+        Button {
+            sound = s
+            SoundPlayer.audition(s)
+        } label: {
+            if s == sound { Label(s.title, systemImage: "checkmark") } else { Text(s.title) }
+        }
+    }
+
     private func start() {
         let s = seconds
         guard s >= 1 else { return }
         if mode == .howMuch { store.lastMinutes = max(1, minutes) }
-        store.start(duration: s, task: task, theme: theme)
+        store.start(duration: s, task: task, theme: theme, sound: sound, alert: alert, alertCount: alertCount)
         onStart()
     }
 }

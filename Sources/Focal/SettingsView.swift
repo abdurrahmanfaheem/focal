@@ -438,6 +438,21 @@ private struct TimersPage: View {
                         .foregroundStyle(.secondary)
                 }
                 Toggle("Play a sound when a timer finishes", isOn: $store.playSound)
+                LabeledContent("Volume") {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                        Slider(value: $store.volume, in: 0...1) { editing in
+                            // Let go of the slider to hear the new level.
+                            if !editing { SoundPlayer.audition(store.lastSound) }
+                        }
+                        .frame(minWidth: 160)
+                        Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                        Button("Reset") { store.volume = 0.5 }
+                            .controlSize(.small)
+                            .disabled(abs(store.volume - 0.5) < 0.005)
+                    }
+                }
+                .disabled(!store.playSound)
             } footer: {
                 Text("Timers float above everything — the blur never covers them. Drag a bubble and it snaps to the nearest corner; click it to pause or cancel.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -479,6 +494,7 @@ private struct AboutPage: View {
         ("focal://toggle", "Turn focus on or off (also on, off)"),
         ("focal://peek?seconds=3", "Reveal everything briefly"),
         ("focal://timer?minutes=25&task=Write&color=green", "Start a timer (or just focal://timer for the popup)"),
+        ("focal://timer?minutes=5&sound=bamboo&repeat=times&times=3", "Sounds: bamboo, harp, kalimba, windChimes, gentleRise, breath, droplets, glass, purr, tink, bottle, blow. Repeat: once, times, untilStopped"),
         ("focal://pin", "Pin / unpin the window under the pointer"),
         ("focal://unpin-all", "Release every pinned window"),
         ("focal://mode?value=ambient", "deep or ambient"),

@@ -31,7 +31,10 @@ enum URLCommands {
         case "timer":
             if let m = number("minutes", "min", "duration") {
                 let theme = TimerTheme(rawValue: (q["color"] ?? q["colour"] ?? q["theme"] ?? "").lowercased()) ?? TimerStore.shared.lastTheme
-                TimerStore.shared.start(duration: m * 60, task: q["task"] ?? "", theme: theme)
+                let sound = TimerSound.allCases.first { $0.rawValue.lowercased() == (q["sound"] ?? "").lowercased() }
+                let alert = AlertRepeat.allCases.first { $0.rawValue.lowercased() == (q["repeat"] ?? "").lowercased() }
+                TimerStore.shared.start(duration: m * 60, task: q["task"] ?? "", theme: theme, sound: sound,
+                                        alert: alert, alertCount: number("times", "count").map { Int($0) })
             } else {
                 (NSApp.delegate as? AppDelegate)?.showTimerCreator()
             }

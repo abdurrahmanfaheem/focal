@@ -30,6 +30,18 @@ enum ScreenCorner: String, Codable {
     var isLeft: Bool { self == .topLeft || self == .bottomLeft }
 }
 
+enum AlertRepeat: String, Codable, CaseIterable, Identifiable {
+    case once, times, untilStopped
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .once: return "Once"
+        case .times: return "Repeat"
+        case .untilStopped: return "Until stopped"
+        }
+    }
+}
+
 struct FocusTimer: Codable, Identifiable, Equatable {
     var id = UUID()
     var task: String
@@ -42,6 +54,40 @@ struct FocusTimer: Codable, Identifiable, Equatable {
     var displayID: UInt32?
     /// Stacking order within a corner; refreshed whenever the bubble is dropped somewhere.
     var placedAt = Date()
+    var sound: TimerSound = .glass
+    var alert: AlertRepeat = .once
+    var alertCount = 3
+
+    init(task: String, theme: TimerTheme, duration: TimeInterval, endDate: Date, corner: ScreenCorner,
+         displayID: UInt32?, sound: TimerSound, alert: AlertRepeat, alertCount: Int) {
+        self.task = task
+        self.theme = theme
+        self.duration = duration
+        self.endDate = endDate
+        self.corner = corner
+        self.displayID = displayID
+        self.sound = sound
+        self.alert = alert
+        self.alertCount = alertCount
+    }
+
+    // Tolerant decoding so timers saved by older versions (without the sound fields) still load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        task = try c.decode(String.self, forKey: .task)
+        theme = try c.decode(TimerTheme.self, forKey: .theme)
+        duration = try c.decode(TimeInterval.self, forKey: .duration)
+        endDate = try c.decode(Date.self, forKey: .endDate)
+        pausedRemaining = try c.decodeIfPresent(TimeInterval.self, forKey: .pausedRemaining)
+        finished = try c.decodeIfPresent(Bool.self, forKey: .finished) ?? false
+        corner = try c.decodeIfPresent(ScreenCorner.self, forKey: .corner) ?? .topRight
+        displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
+        placedAt = try c.decodeIfPresent(Date.self, forKey: .placedAt) ?? Date()
+        sound = (try? c.decodeIfPresent(TimerSound.self, forKey: .sound)) ?? .glass
+        alert = (try? c.decodeIfPresent(AlertRepeat.self, forKey: .alert)) ?? .once
+        alertCount = try c.decodeIfPresent(Int.self, forKey: .alertCount) ?? 3
+    }
 
     var isPaused: Bool { pausedRemaining != nil }
 
@@ -63,16 +109,32 @@ final class TimerStore: ObservableObject {
     @Published private(set) var timers: [FocusTimer] = [] { didSet { save() } }
     @Published private(set) var now = Date()
     @Published var playSound: Bool { didSet { UserDefaults.standard.set(playSound, forKey: "timer.playSound") } }
+    /// 0…1, where 0.5 is the standard level.
+    @Published var volume: Double { didSet { UserDefaults.standard.set(volume, forKey: "timer.volume") } }
     @Published var lastTheme: TimerTheme { didSet { UserDefaults.standard.set(lastTheme.rawValue, forKey: "timer.lastTheme") } }
     @Published var lastMinutes: Int { didSet { UserDefaults.standard.set(lastMinutes, forKey: "timer.lastMinutes") } }
+    @Published var lastSound: TimerSound { didSet { UserDefaults.standard.set(lastSound.rawValue, forKey: "timer.lastSound") } }
+    @Published var lastAlert: AlertRepeat { didSet { UserDefaults.standard.set(lastAlert.rawValue, forKey: "timer.lastAlert") } }
+    @Published var lastAlertCount: Int { didSet { UserDefaults.standard.set(lastAlertCount, forKey: "timer.lastAlertCount") } }
+
+    /// Timers whose finish sound is currently playing (or repeating).
+    @Published private(set) var ringing: Set<UUID> = []
 
     private var ticker: Timer?
+    private var alarms: [UUID: Timer] = [:]
+    private var alarmSounds: [UUID: NSSound] = [:]
+    /// "Until stopped" gives up after this long, in case the Mac was left unattended.
+    private static let maxRingTime: TimeInterval = 15 * 60
 
     private init() {
         let d = UserDefaults.standard
         playSound = d.object(forKey: "timer.playSound") as? Bool ?? true
+        volume = d.object(forKey: "timer.volume") as? Double ?? 0.5
         lastTheme = TimerTheme(rawValue: d.string(forKey: "timer.lastTheme") ?? "") ?? .blue
         lastMinutes = d.object(forKey: "timer.lastMinutes") as? Int ?? 25
+        lastSound = TimerSound(rawValue: d.string(forKey: "timer.lastSound") ?? "") ?? .glass
+        lastAlert = AlertRepeat(rawValue: d.string(forKey: "timer.lastAlert") ?? "") ?? .once
+        lastAlertCount = d.object(forKey: "timer.lastAlertCount") as? Int ?? 3
         if let data = d.data(forKey: "timer.items"), let saved = try? JSONDecoder().decode([FocusTimer].self, from: data) {
             timers = saved
         }
@@ -81,13 +143,19 @@ final class TimerStore: ObservableObject {
 
     // MARK: Actions
 
-    func start(duration: TimeInterval, task: String, theme: TimerTheme) {
+    func start(duration: TimeInterval, task: String, theme: TimerTheme,
+               sound: TimerSound? = nil, alert: AlertRepeat? = nil, alertCount: Int? = nil) {
         guard duration >= 1 else { return }
         let main = NSScreen.main ?? NSScreen.screens.first
         let t = FocusTimer(task: task.trimmingCharacters(in: .whitespacesAndNewlines), theme: theme,
                            duration: duration.rounded(), endDate: Date().addingTimeInterval(duration.rounded()),
-                           corner: .topRight, displayID: main?.timerDisplayID)
+                           corner: .topRight, displayID: main?.timerDisplayID,
+                           sound: sound ?? lastSound, alert: alert ?? lastAlert,
+                           alertCount: max(2, min(alertCount ?? lastAlertCount, 20)))
         lastTheme = theme
+        lastSound = t.sound
+        lastAlert = t.alert
+        lastAlertCount = t.alertCount
         timers.append(t)
         tick(chime: false)
     }
@@ -106,6 +174,7 @@ final class TimerStore: ObservableObject {
     }
 
     func addTime(_ id: UUID, _ seconds: TimeInterval) {
+        silence(id)
         update(id) { t in
             if t.finished {
                 t.finished = false
@@ -124,11 +193,13 @@ final class TimerStore: ObservableObject {
     }
 
     func remove(_ id: UUID) {
+        silence(id)
         timers.removeAll { $0.id == id }
         tick(chime: false)
     }
 
     func removeAll() {
+        timers.map(\.id).forEach(silence)
         timers.removeAll()
         tick(chime: false)
     }
@@ -150,12 +221,10 @@ final class TimerStore: ObservableObject {
 
     private func tick(chime: Bool) {
         now = Date()
-        var finishedNow = false
         for i in timers.indices where !timers[i].finished && !timers[i].isPaused && timers[i].endDate <= now {
             timers[i].finished = true
-            finishedNow = true
+            if chime, playSound { ring(timers[i]) }
         }
-        if finishedNow, chime, playSound { Self.chime() }
 
         let running = timers.contains { !$0.finished && !$0.isPaused }
         if running, ticker == nil {
@@ -169,10 +238,45 @@ final class TimerStore: ObservableObject {
         }
     }
 
-    private static func chime() {
-        let sound = NSSound(named: NSSound.Name("Glass"))
-        sound?.play()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { NSSound(named: NSSound.Name("Glass"))?.play() }
+    // MARK: Alarm
+
+    private func ring(_ t: FocusTimer) {
+        silence(t.id)
+        let id = t.id
+        let total = t.alert == .once ? 1 : (t.alert == .times ? t.alertCount : Int.max)
+        // Repeats leave a calm pause between plays; "until stopped" breathes a little longer.
+        let gap = t.alert == .untilStopped ? max(3.5, t.sound.length + 2) : t.sound.length + 0.6
+        let started = Date()
+        var played = 1
+        alarmSounds[id] = SoundPlayer.play(t.sound)
+        ringing.insert(id)
+
+        guard total > 1 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t.sound.length) { [weak self] in
+                if self?.alarms[id] == nil { self?.ringing.remove(id) }
+            }
+            return
+        }
+        let repeater = Timer(timeInterval: gap, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard played < total, Date().timeIntervalSince(started) < Self.maxRingTime else {
+                self.silence(id)
+                return
+            }
+            played += 1
+            self.alarmSounds[id] = SoundPlayer.play(t.sound)
+        }
+        RunLoop.main.add(repeater, forMode: .common)
+        alarms[id] = repeater
+    }
+
+    /// Stops a finished timer's sound without dismissing the timer.
+    func silence(_ id: UUID) {
+        alarms[id]?.invalidate()
+        alarms[id] = nil
+        alarmSounds[id]?.stop()
+        alarmSounds[id] = nil
+        if ringing.contains(id) { ringing.remove(id) }
     }
 
     private func save() {

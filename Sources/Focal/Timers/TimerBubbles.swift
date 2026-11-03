@@ -134,7 +134,12 @@ final class BubblePanel: NSPanel {
         let actions = BubbleActions(
             dragChanged: { [weak self] in self?.dragChanged() },
             dragEnded: { [weak self] in self?.dragEnded() },
-            tap: { [weak self] in self?.toggleExpanded() },
+            tap: { [weak self] in
+                guard let self else { return }
+                // First tap on a ringing bubble just quiets it; the controls open as usual.
+                TimerStore.shared.silence(self.timerID)
+                self.toggleExpanded()
+            },
             interacted: { [weak self] in self?.scheduleCollapse() }
         )
         let view = BubbleView(id: timerID, ui: ui, actions: actions).environmentObject(TimerStore.shared)
@@ -249,7 +254,8 @@ private struct BubbleView: View {
         let longForm = t.duration >= 3600
 
         return HStack(spacing: 9) {
-            ProgressRing(fraction: t.fractionLeft(at: store.now), color: fg, paused: t.isPaused, done: t.finished)
+            ProgressRing(fraction: t.fractionLeft(at: store.now), color: fg, paused: t.isPaused, done: t.finished,
+                         ringing: store.ringing.contains(t.id))
                 .frame(width: 24, height: 24)
 
             VStack(alignment: .leading, spacing: 0) {
@@ -319,6 +325,7 @@ private struct ProgressRing: View {
     let color: Color
     let paused: Bool
     let done: Bool
+    var ringing = false
 
     var body: some View {
         ZStack {
@@ -330,6 +337,9 @@ private struct ProgressRing: View {
                 .animation(.linear(duration: 0.5), value: fraction)
             if paused {
                 Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
+            } else if ringing {
+                Image(systemName: "bell.fill").font(.system(size: 9, weight: .bold))
+                    .symbolEffect(.pulse, options: .repeating)
             } else if done {
                 Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
             }

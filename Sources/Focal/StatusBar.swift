@@ -121,6 +121,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             row.image = Self.dot(t.theme.nsColor)
             let sub = NSMenu()
             if t.finished {
+                if timers.ringing.contains(t.id) {
+                    sub.addItem(timerEntry("Stop Sound", "speaker.slash", #selector(silenceTimer(_:)), t.id))
+                }
                 sub.addItem(timerEntry("Add 5 Minutes", "plus", #selector(addFive(_:)), t.id))
                 sub.addItem(timerEntry("Dismiss", "checkmark", #selector(cancelTimer(_:)), t.id))
             } else {
@@ -193,6 +196,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
     @objc private func cancelTimer(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? UUID { timers.remove(id) }
+    }
+    @objc private func silenceTimer(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { timers.silence(id) }
     }
     @objc private func cancelAllTimers() { timers.removeAll() }
 
