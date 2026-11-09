@@ -42,6 +42,27 @@ enum AlertRepeat: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How the bubble shows progress.
+enum TimerStyle: String, Codable, CaseIterable, Identifiable {
+    case ring, hourglass, brew, runner, tree
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .ring: return "Ring"
+        case .hourglass: return "Hourglass"
+        case .brew: return "Brew"
+        case .runner: return "Runner"
+        case .tree: return "Tree"
+        }
+    }
+}
+
+struct ChecklistItem: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var text: String
+    var done = false
+}
+
 struct FocusTimer: Codable, Identifiable, Equatable {
     var id = UUID()
     var task: String
@@ -57,9 +78,16 @@ struct FocusTimer: Codable, Identifiable, Equatable {
     var sound: TimerSound = .glass
     var alert: AlertRepeat = .once
     var alertCount = 3
+    /// Steps to tick off while the timer runs. They outlive the countdown and only go away
+    /// when the timer itself is closed.
+    var checklist: [ChecklistItem] = []
+    var style: TimerStyle = .ring
 
     init(task: String, theme: TimerTheme, duration: TimeInterval, endDate: Date, corner: ScreenCorner,
-         displayID: UInt32?, sound: TimerSound, alert: AlertRepeat, alertCount: Int) {
+         displayID: UInt32?, sound: TimerSound, alert: AlertRepeat, alertCount: Int, checklist: [ChecklistItem] = [],
+         style: TimerStyle = .ring) {
+        self.checklist = checklist
+        self.style = style
         self.task = task
         self.theme = theme
         self.duration = duration
@@ -87,7 +115,11 @@ struct FocusTimer: Codable, Identifiable, Equatable {
         sound = (try? c.decodeIfPresent(TimerSound.self, forKey: .sound)) ?? .glass
         alert = (try? c.decodeIfPresent(AlertRepeat.self, forKey: .alert)) ?? .once
         alertCount = try c.decodeIfPresent(Int.self, forKey: .alertCount) ?? 3
+        checklist = (try? c.decodeIfPresent([ChecklistItem].self, forKey: .checklist)) ?? []
+        style = (try? c.decodeIfPresent(TimerStyle.self, forKey: .style)) ?? .ring
     }
+
+    var stepsDone: Int { checklist.filter(\.done).count }
 
     var isPaused: Bool { pausedRemaining != nil }
 
@@ -116,6 +148,7 @@ final class TimerStore: ObservableObject {
     @Published var lastSound: TimerSound { didSet { UserDefaults.standard.set(lastSound.rawValue, forKey: "timer.lastSound") } }
     @Published var lastAlert: AlertRepeat { didSet { UserDefaults.standard.set(lastAlert.rawValue, forKey: "timer.lastAlert") } }
     @Published var lastAlertCount: Int { didSet { UserDefaults.standard.set(lastAlertCount, forKey: "timer.lastAlertCount") } }
+    @Published var lastStyle: TimerStyle { didSet { UserDefaults.standard.set(lastStyle.rawValue, forKey: "timer.lastStyle") } }
 
     /// Timers whose finish sound is currently playing (or repeating).
     @Published private(set) var ringing: Set<UUID> = []
@@ -135,6 +168,7 @@ final class TimerStore: ObservableObject {
         lastSound = TimerSound(rawValue: d.string(forKey: "timer.lastSound") ?? "") ?? .glass
         lastAlert = AlertRepeat(rawValue: d.string(forKey: "timer.lastAlert") ?? "") ?? .once
         lastAlertCount = d.object(forKey: "timer.lastAlertCount") as? Int ?? 3
+        lastStyle = TimerStyle(rawValue: d.string(forKey: "timer.lastStyle") ?? "") ?? .ring
         if let data = d.data(forKey: "timer.items"), let saved = try? JSONDecoder().decode([FocusTimer].self, from: data) {
             timers = saved
         }
@@ -144,14 +178,18 @@ final class TimerStore: ObservableObject {
     // MARK: Actions
 
     func start(duration: TimeInterval, task: String, theme: TimerTheme,
-               sound: TimerSound? = nil, alert: AlertRepeat? = nil, alertCount: Int? = nil) {
+               sound: TimerSound? = nil, alert: AlertRepeat? = nil, alertCount: Int? = nil, steps: [String] = [],
+               style: TimerStyle? = nil) {
         guard duration >= 1 else { return }
         let main = NSScreen.main ?? NSScreen.screens.first
         let t = FocusTimer(task: task.trimmingCharacters(in: .whitespacesAndNewlines), theme: theme,
                            duration: duration.rounded(), endDate: Date().addingTimeInterval(duration.rounded()),
                            corner: .topRight, displayID: main?.timerDisplayID,
                            sound: sound ?? lastSound, alert: alert ?? lastAlert,
-                           alertCount: max(2, min(alertCount ?? lastAlertCount, 20)))
+                           alertCount: max(2, min(alertCount ?? lastAlertCount, 20)),
+                           checklist: steps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                               .filter { !$0.isEmpty }.map { ChecklistItem(text: $0) },
+                           style: style ?? lastStyle)
         lastTheme = theme
         lastSound = t.sound
         lastAlert = t.alert
@@ -202,6 +240,24 @@ final class TimerStore: ObservableObject {
         timers.map(\.id).forEach(silence)
         timers.removeAll()
         tick(chime: false)
+    }
+
+    // MARK: Checklist
+
+    func toggleStep(_ id: UUID, _ stepID: UUID) {
+        update(id) { t in
+            if let i = t.checklist.firstIndex(where: { $0.id == stepID }) { t.checklist[i].done.toggle() }
+        }
+    }
+
+    func addStep(_ id: UUID, _ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        update(id) { $0.checklist.append(ChecklistItem(text: text)) }
+    }
+
+    func removeStep(_ id: UUID, _ stepID: UUID) {
+        update(id) { $0.checklist.removeAll { $0.id == stepID } }
     }
 
     func move(_ id: UUID, to corner: ScreenCorner, displayID: UInt32?) {

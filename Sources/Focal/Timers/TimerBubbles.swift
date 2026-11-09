@@ -38,6 +38,8 @@ final class TimerBubbles {
         }
         relayout(animated: true, skipping: Set(added.map(\.timerID)))
         added.forEach { $0.appear() }
+        // A changed checklist changes a bubble's height; measure again once SwiftUI has caught up.
+        DispatchQueue.main.async { [weak self] in self?.relayout(animated: true) }
     }
 
     /// Positions every bubble: grouped by display + corner, stacked away from the screen edge.
@@ -140,7 +142,12 @@ final class BubblePanel: NSPanel {
                 TimerStore.shared.silence(self.timerID)
                 self.toggleExpanded()
             },
-            interacted: { [weak self] in self?.scheduleCollapse() }
+            interacted: { [weak self] in self?.scheduleCollapse() },
+            addStep: { [weak self] in
+                guard let self else { return }
+                let top = TimerStore.shared.timers.first { $0.id == self.timerID }?.corner.isTop ?? true
+                StepEditor.shared.show(for: self.timerID, from: self.host, edge: top ? .minY : .maxY)
+            }
         )
         let view = BubbleView(id: timerID, ui: ui, actions: actions).environmentObject(TimerStore.shared)
         let hosting = FirstMouseHostingView(rootView: view)
@@ -230,6 +237,7 @@ struct BubbleActions {
     let dragEnded: () -> Void
     let tap: () -> Void
     let interacted: () -> Void
+    let addStep: () -> Void
 }
 
 private struct BubbleView: View {
@@ -247,103 +255,154 @@ private struct BubbleView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: ui.alignTrailing ? .trailing : .leading)
     }
 
+    private static let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
+
     private func bubble(_ t: FocusTimer) -> some View {
         let minimal = t.theme == .grey
         let fg: Color = minimal ? .primary : .white
         let left = t.remaining(at: store.now)
         let longForm = t.duration >= 3600
+        let shape = Self.shape
 
-        return HStack(spacing: 9) {
-            ProgressRing(fraction: t.fractionLeft(at: store.now), color: fg, paused: t.isPaused, done: t.finished,
-                         ringing: store.ringing.contains(t.id))
-                .frame(width: 24, height: 24)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                ProgressIcon(style: t.style, fraction: t.fractionLeft(at: store.now), color: fg,
+                             paused: t.isPaused, done: t.finished, ringing: store.ringing.contains(t.id))
+                    .frame(width: 24, height: 24)
 
-            VStack(alignment: .leading, spacing: 0) {
-                Text(t.finished ? "Done" : TimeFormat.clock(left, longForm: longForm))
-                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
-                    .frame(minWidth: longForm ? 62 : 46, alignment: .leading)
-                if !t.task.isEmpty {
-                    Text(t.task)
-                        .font(.system(size: 11, weight: .medium))
-                        .opacity(0.82)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 160, alignment: .leading)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(t.finished ? "Done" : TimeFormat.clock(left, longForm: longForm))
+                        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                        .frame(minWidth: longForm ? 62 : 46, alignment: .leading)
+                    subtitle(t)
+                }
+
+                if ui.expanded {
+                    controls(t, fg: fg, minimal: minimal)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
+            .padding(.leading, 10)
+            .padding(.trailing, ui.expanded ? 9 : 15)
+            .frame(height: 46)
+            // Only the top row (icon, countdown, task) opens the controls; the checklist below
+            // is just for ticking steps off.
+            .contentShape(Rectangle())
+            .onTapGesture { actions.tap() }
 
-            if ui.expanded {
-                HStack(spacing: 6) {
-                    if t.finished {
-                        CircleButton(symbol: "plus", help: "Add 5 minutes", fg: fg, minimal: minimal) {
-                            store.addTime(id, 300); actions.interacted()
+            if !t.checklist.isEmpty {
+                Rectangle()
+                    .fill(fg.opacity(0.18))
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 12)
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(t.checklist) { item in
+                        ChecklistRow(item: item, fg: fg) {
+                            withAnimation(.easeOut(duration: 0.15)) { store.toggleStep(id, item.id) }
+                            actions.interacted()
                         }
-                        CircleButton(symbol: "checkmark", help: "Dismiss", fg: fg, minimal: minimal) { store.remove(id) }
-                    } else {
-                        CircleButton(symbol: t.isPaused ? "play.fill" : "pause.fill",
-                                     help: t.isPaused ? "Resume" : "Pause", fg: fg, minimal: minimal) {
-                            store.togglePause(id); actions.interacted()
-                        }
-                        CircleButton(symbol: "xmark", help: "Cancel timer", fg: fg, minimal: minimal) { store.remove(id) }
                     }
                 }
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 11)
             }
         }
         .foregroundStyle(fg)
-        .padding(.leading, 10)
-        .padding(.trailing, ui.expanded ? 9 : 15)
-        .frame(height: 46)
         .background(background(t, minimal: minimal))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(minimal ? 0.12 : 0.22), lineWidth: 0.5))
+        .overlay(shape.strokeBorder(Color.white.opacity(minimal ? 0.12 : 0.22), lineWidth: 0.5))
         .overlay(t.finished ? DonePulse(color: minimal ? .primary : .white) : nil)
         .opacity(t.isPaused ? 0.8 : 1)
-        .contentShape(Capsule())
+        .contentShape(shape)
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
                 .onChanged { _ in actions.dragChanged() }
                 .onEnded { _ in actions.dragEnded() }
         )
-        .onTapGesture { actions.tap() }
         .fixedSize()
         .padding(1)
+    }
+
+    /// Task name, plus "2/5" progress when there's a checklist.
+    @ViewBuilder
+    private func subtitle(_ t: FocusTimer) -> some View {
+        let count = t.checklist.isEmpty ? nil : "\(t.stepsDone)/\(t.checklist.count)"
+        if !t.task.isEmpty || count != nil {
+            HStack(spacing: 5) {
+                if !t.task.isEmpty {
+                    Text(t.task)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 160, alignment: .leading)
+                }
+                if let count {
+                    Text(t.task.isEmpty ? "\(count) done" : count).monospacedDigit().opacity(0.75)
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .opacity(0.82)
+        }
+    }
+
+    private func controls(_ t: FocusTimer, fg: Color, minimal: Bool) -> some View {
+        HStack(spacing: 6) {
+            if t.finished {
+                if store.ringing.contains(t.id) {
+                    CircleButton(symbol: "speaker.slash.fill", help: "Stop sound", fg: fg, minimal: minimal) {
+                        store.silence(id); actions.interacted()
+                    }
+                }
+                CircleButton(symbol: "plus", help: "Add 5 minutes", fg: fg, minimal: minimal) {
+                    store.addTime(id, 300); actions.interacted()
+                }
+            } else {
+                CircleButton(symbol: t.isPaused ? "play.fill" : "pause.fill",
+                             help: t.isPaused ? "Resume" : "Pause", fg: fg, minimal: minimal) {
+                    store.togglePause(id); actions.interacted()
+                }
+            }
+            CircleButton(symbol: "checklist", help: "Add a step", fg: fg, minimal: minimal) {
+                actions.addStep(); actions.interacted()
+            }
+            CircleButton(symbol: "xmark", help: t.finished ? "Close timer" : "Cancel timer", fg: fg, minimal: minimal) {
+                store.remove(id)
+            }
+        }
     }
 
     @ViewBuilder
     private func background(_ t: FocusTimer, minimal: Bool) -> some View {
         if minimal {
-            Capsule().fill(.regularMaterial)
+            Self.shape.fill(.regularMaterial)
         } else {
-            Capsule().fill(LinearGradient(colors: [t.theme.highlight, t.theme.color],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+            Self.shape.fill(LinearGradient(colors: [t.theme.highlight, t.theme.color],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
         }
     }
 }
 
-private struct ProgressRing: View {
-    let fraction: Double
-    let color: Color
-    let paused: Bool
-    let done: Bool
-    var ringing = false
+private struct ChecklistRow: View {
+    let item: ChecklistItem
+    let fg: Color
+    let toggle: () -> Void
 
     var body: some View {
-        ZStack {
-            Circle().stroke(color.opacity(0.25), lineWidth: 2.5)
-            Circle()
-                .trim(from: 0, to: done ? 1 : fraction)
-                .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.5), value: fraction)
-            if paused {
-                Image(systemName: "pause.fill").font(.system(size: 8, weight: .bold))
-            } else if ringing {
-                Image(systemName: "bell.fill").font(.system(size: 9, weight: .bold))
-                    .symbolEffect(.pulse, options: .repeating)
-            } else if done {
-                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+        Button(action: toggle) {
+            HStack(spacing: 7) {
+                Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13, weight: .medium))
+                Text(item.text)
+                    .font(.system(size: 12, weight: .medium))
+                    .strikethrough(item.done, color: fg.opacity(0.7))
+                    .opacity(item.done ? 0.55 : 0.95)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 220, alignment: .leading)
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(item.text)
     }
 }
 
@@ -374,7 +433,7 @@ private struct DonePulse: View {
     @State private var on = false
 
     var body: some View {
-        Capsule()
+        RoundedRectangle(cornerRadius: 23, style: .continuous)
             .strokeBorder(color.opacity(on ? 0.0 : 0.75), lineWidth: on ? 0.5 : 2.5)
             .onAppear {
                 withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { on = true }

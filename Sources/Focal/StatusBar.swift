@@ -125,13 +125,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                     sub.addItem(timerEntry("Stop Sound", "speaker.slash", #selector(silenceTimer(_:)), t.id))
                 }
                 sub.addItem(timerEntry("Add 5 Minutes", "plus", #selector(addFive(_:)), t.id))
-                sub.addItem(timerEntry("Dismiss", "checkmark", #selector(cancelTimer(_:)), t.id))
+                sub.addItem(timerEntry("Close Timer", "xmark", #selector(cancelTimer(_:)), t.id))
             } else {
                 sub.addItem(timerEntry(t.isPaused ? "Resume" : "Pause", t.isPaused ? "play.fill" : "pause.fill",
                                        #selector(pauseTimer(_:)), t.id))
                 sub.addItem(timerEntry("Add 5 Minutes", "plus", #selector(addFive(_:)), t.id))
                 sub.addItem(.separator())
                 sub.addItem(timerEntry("Cancel Timer", "xmark", #selector(cancelTimer(_:)), t.id))
+            }
+            if !t.checklist.isEmpty {
+                sub.addItem(.separator())
+                sub.addItem(NSMenuItem.sectionHeader(title: "Checklist  \(t.stepsDone)/\(t.checklist.count)"))
+                for step in t.checklist {
+                    let item = NSMenuItem(title: step.text, action: #selector(toggleStep(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.state = step.done ? .on : .off
+                    item.representedObject = [t.id, step.id]
+                    sub.addItem(item)
+                }
             }
             row.submenu = sub
             menu.addItem(row)
@@ -199,6 +210,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
     @objc private func silenceTimer(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? UUID { timers.silence(id) }
+    }
+    @objc private func toggleStep(_ sender: NSMenuItem) {
+        if let ids = sender.representedObject as? [UUID], ids.count == 2 { timers.toggleStep(ids[0], ids[1]) }
     }
     @objc private func cancelAllTimers() { timers.removeAll() }
 

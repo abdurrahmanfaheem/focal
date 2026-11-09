@@ -52,7 +52,12 @@ private struct TimerCreatorView: View {
     @State private var sound: TimerSound
     @State private var alert: AlertRepeat
     @State private var alertCount: Int
+    @State private var style: TimerStyle
+    @State private var showStyles = false
+    @State private var steps: [ChecklistItem] = []
+    @State private var newStep = ""
     @FocusState private var taskFocused: Bool
+    @FocusState private var stepFocused: Bool
 
     private static let presets = [5, 10, 15, 25, 45, 60]
 
@@ -64,6 +69,7 @@ private struct TimerCreatorView: View {
         _sound = State(initialValue: store.lastSound)
         _alert = State(initialValue: store.lastAlert)
         _alertCount = State(initialValue: store.lastAlertCount)
+        _style = State(initialValue: store.lastStyle)
         // Default end time: the next quarter hour that's at least 10 minutes away.
         let cal = Calendar.current
         let soon = Date().addingTimeInterval(10 * 60)
@@ -90,8 +96,20 @@ private struct TimerCreatorView: View {
             HStack {
                 Text("New Timer").font(.headline)
                 Spacer()
-                Image(systemName: "timer").foregroundStyle(theme.color)
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showStyles.toggle() }
+                } label: {
+                    ProgressIcon(style: style, color: iconColor, demo: true)
+                        .frame(width: 22, height: 22)
+                        .padding(4)
+                        .background(Circle().fill(Color.primary.opacity(showStyles ? 0.1 : 0)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Timer style")
             }
+
+            if showStyles { stylePicker }
 
             Picker("", selection: $mode) {
                 Text("How much?").tag(Mode.howMuch)
@@ -109,6 +127,8 @@ private struct TimerCreatorView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($taskFocused)
                 .onSubmit(start)
+
+            stepsEditor
 
             HStack(spacing: 9) {
                 ForEach(TimerTheme.allCases) { t in
@@ -135,7 +155,8 @@ private struct TimerCreatorView: View {
             .buttonStyle(.borderedProminent)
             .tint(theme == .grey ? .gray : theme.color)
             .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
+            // Return in the step field adds a step, so it mustn't also start the timer.
+            .keyboardShortcut(stepFocused ? nil : .defaultAction)
         }
         .padding(16)
         .frame(width: 330)
@@ -146,6 +167,7 @@ private struct TimerCreatorView: View {
         .onChange(of: theme) { _, new in store.lastTheme = new }
         .onChange(of: alert) { _, new in store.lastAlert = new }
         .onChange(of: alertCount) { _, new in store.lastAlertCount = new }
+        .onChange(of: style) { _, new in store.lastStyle = new }
     }
 
     private var howMuch: some View {
@@ -187,6 +209,79 @@ private struct TimerCreatorView: View {
             Text("\(TimeFormat.short(seconds)) from now")
                 .font(.callout).foregroundStyle(.secondary)
         }
+    }
+
+    private var iconColor: Color { theme == .grey ? .primary : theme.color }
+
+    /// Every style animating side by side; picking one tucks the row away again.
+    private var stylePicker: some View {
+        HStack(spacing: 6) {
+            ForEach(TimerStyle.allCases) { s in
+                Button {
+                    style = s
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showStyles = false }
+                } label: {
+                    VStack(spacing: 5) {
+                        ProgressIcon(style: s, color: iconColor, demo: true)
+                            .frame(width: 26, height: 26)
+                        Text(s.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(style == s ? iconColor.opacity(0.16) : Color.primary.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(style == s ? iconColor : .clear, lineWidth: 1.5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    /// Optional checklist: each Return adds a step and keeps the cursor here for the next one.
+    private var stepsEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(steps) { step in
+                HStack(spacing: 7) {
+                    Image(systemName: "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(step.text).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Button { steps.removeAll { $0.id == step.id } } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove step")
+                }
+            }
+            HStack(spacing: 7) {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField(steps.isEmpty ? "Add a checklist step (optional)" : "Add another step",
+                          text: $newStep)
+                    .textFieldStyle(.plain)
+                    .focused($stepFocused)
+                    .onSubmit(addStep)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 4)
+    }
+
+    private func addStep() {
+        let text = newStep.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        steps.append(ChecklistItem(text: text))
+        newStep = ""
+        DispatchQueue.main.async { stepFocused = true }
     }
 
     private var soundRow: some View {
@@ -254,7 +349,9 @@ private struct TimerCreatorView: View {
         let s = seconds
         guard s >= 1 else { return }
         if mode == .howMuch { store.lastMinutes = max(1, minutes) }
-        store.start(duration: s, task: task, theme: theme, sound: sound, alert: alert, alertCount: alertCount)
+        // A step still sitting in the field counts too.
+        store.start(duration: s, task: task, theme: theme, sound: sound, alert: alert, alertCount: alertCount,
+                    steps: steps.map(\.text) + [newStep], style: style)
         onStart()
     }
 }
