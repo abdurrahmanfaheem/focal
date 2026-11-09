@@ -54,6 +54,7 @@ private struct TimerCreatorView: View {
     @State private var alertCount: Int
     @State private var style: TimerStyle
     @State private var showStyles = false
+    @State private var firstStyle: TimerStyle?   // leftmost tile showing in the style scroller
     @State private var steps: [ChecklistItem] = []
     @State private var newStep = ""
     @FocusState private var taskFocused: Bool
@@ -99,10 +100,12 @@ private struct TimerCreatorView: View {
                 Button {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showStyles.toggle() }
                 } label: {
+                    // Drawn exactly as it'll look in the bubble: white on the timer's colour.
                     ProgressIcon(style: style, color: iconColor, demo: true)
                         .frame(width: 22, height: 22)
-                        .padding(4)
-                        .background(Circle().fill(Color.primary.opacity(showStyles ? 0.1 : 0)))
+                        .padding(5)
+                        .background(swatch(Circle()))
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(showStyles ? 0.35 : 0), lineWidth: 1.5))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -211,35 +214,92 @@ private struct TimerCreatorView: View {
         }
     }
 
-    private var iconColor: Color { theme == .grey ? .primary : theme.color }
+    /// The bubble draws its icon white on the theme colour (Minimal uses the system label colour).
+    private var iconColor: Color { theme == .grey ? .primary : .white }
 
-    /// Every style animating side by side; picking one tucks the row away again.
+    /// The bubble's own background, so previews match what the timer will look like.
+    @ViewBuilder
+    private func swatch<S: Shape>(_ shape: S) -> some View {
+        if theme == .grey {
+            shape.fill(.regularMaterial).overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+        } else {
+            shape.fill(LinearGradient(colors: [theme.highlight, theme.color], startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+    }
+
+    private static let tileWidth: CGFloat = 58
+    private static let tileGap: CGFloat = 6
+    private static let perPage = 4
+
+    /// Every style animating side by side, four at a time with arrows to page through them.
+    /// Picking one tucks the row away again.
     private var stylePicker: some View {
-        HStack(spacing: 6) {
-            ForEach(TimerStyle.allCases) { s in
-                Button {
-                    style = s
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showStyles = false }
-                } label: {
-                    VStack(spacing: 5) {
-                        ProgressIcon(style: s, color: iconColor, demo: true)
-                            .frame(width: 26, height: 26)
-                        Text(s.title)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
+        let all = TimerStyle.allCases
+        let first = all.firstIndex(of: firstStyle ?? all[0]) ?? 0
+        return HStack(spacing: 4) {
+            pageArrow("chevron.left", enabled: first > 0) { page(-1) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: Self.tileGap) {
+                    ForEach(all) { s in
+                        styleTile(s).frame(width: Self.tileWidth).id(s)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(style == s ? iconColor.opacity(0.16) : Color.primary.opacity(0.06)))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(style == s ? iconColor : .clear, lineWidth: 1.5))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .scrollTargetLayout()
             }
+            .scrollPosition(id: $firstStyle, anchor: .leading)
+            .scrollTargetBehavior(.viewAligned)
+            .frame(width: Self.tileWidth * CGFloat(Self.perPage) + Self.tileGap * CGFloat(Self.perPage - 1))
+            pageArrow("chevron.right", enabled: first < all.count - Self.perPage) { page(1) }
+        }
+        .onAppear {
+            // Open with the current style in view.
+            let i = all.firstIndex(of: style) ?? 0
+            firstStyle = all[min(max(0, i - 1), all.count - Self.perPage)]
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func styleTile(_ s: TimerStyle) -> some View {
+        Button {
+            style = s
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showStyles = false }
+        } label: {
+            VStack(spacing: 5) {
+                ProgressIcon(style: s, color: iconColor, demo: true)
+                    .frame(width: 28, height: 28)
+                    .padding(6)
+                    .background(swatch(RoundedRectangle(cornerRadius: 10, style: .continuous)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(style == s ? 0.55 : 0), lineWidth: 2))
+                    .opacity(style == s ? 1 : 0.8)
+                Text(s.title)
+                    .font(.system(size: 10, weight: style == s ? .semibold : .medium))
+                    .foregroundStyle(style == s ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func page(_ direction: Int) {
+        let all = TimerStyle.allCases
+        let first = all.firstIndex(of: firstStyle ?? all[0]) ?? 0
+        let target = min(max(0, first + direction * Self.perPage), all.count - Self.perPage)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { firstStyle = all[target] }
+    }
+
+    private func pageArrow(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 18, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.35))
+        .disabled(!enabled)
     }
 
     /// Optional checklist: each Return adds a step and keeps the cursor here for the next one.

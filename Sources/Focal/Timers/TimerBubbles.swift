@@ -267,8 +267,9 @@ private struct BubbleView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 ProgressIcon(style: t.style, fraction: t.fractionLeft(at: store.now), color: fg,
-                             paused: t.isPaused, done: t.finished, ringing: store.ringing.contains(t.id))
-                    .frame(width: 24, height: 24)
+                             paused: t.isPaused, done: t.finished, ringing: store.ringing.contains(t.id),
+                             ends: t.endDate, total: t.duration)
+                    .frame(width: 28, height: 28)
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text(t.finished ? "Done" : TimeFormat.clock(left, longForm: longForm))
@@ -282,7 +283,7 @@ private struct BubbleView: View {
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
-            .padding(.leading, 10)
+            .padding(.leading, 9)
             .padding(.trailing, ui.expanded ? 9 : 15)
             .frame(height: 46)
             // Only the top row (icon, countdown, task) opens the controls; the checklist below

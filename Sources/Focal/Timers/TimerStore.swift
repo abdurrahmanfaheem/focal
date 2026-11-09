@@ -44,7 +44,7 @@ enum AlertRepeat: String, Codable, CaseIterable, Identifiable {
 
 /// How the bubble shows progress.
 enum TimerStyle: String, Codable, CaseIterable, Identifiable {
-    case ring, hourglass, brew, runner, tree
+    case ring, hourglass, brew, runner, tree, candle, moon, sunset, tide, bloom, summit, coffee, ice
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -53,6 +53,14 @@ enum TimerStyle: String, Codable, CaseIterable, Identifiable {
         case .brew: return "Brew"
         case .runner: return "Runner"
         case .tree: return "Tree"
+        case .candle: return "Candle"
+        case .moon: return "Moon"
+        case .sunset: return "Sunset"
+        case .tide: return "Tide"
+        case .bloom: return "Bloom"
+        case .summit: return "Summit"
+        case .coffee: return "Coffee"
+        case .ice: return "Ice Cube"
         }
     }
 }
