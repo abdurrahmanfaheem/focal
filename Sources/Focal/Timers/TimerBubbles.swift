@@ -17,9 +17,17 @@ final class TimerBubbles {
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.sync($0) }
             .store(in: &bag)
+        // Displays plugged/unplugged, lid opened/closed, Mac woken: re-seat every bubble once the
+        // screens have settled. A bubble whose display has gone moves to the main screen, and goes
+        // back to its own corner when that display returns.
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.relayout(animated: false) }
+            .sink { [weak self] _ in self?.settle() }
             .store(in: &bag)
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            NSWorkspace.shared.notificationCenter.publisher(for: name)
+                .sink { [weak self] _ in self?.settle() }
+                .store(in: &bag)
+        }
     }
 
     private func sync(_ timers: [FocusTimer]) {
@@ -42,12 +50,19 @@ final class TimerBubbles {
         DispatchQueue.main.async { [weak self] in self?.relayout(animated: true) }
     }
 
+    private func settle() {
+        relayout(animated: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.relayout(animated: false) }
+    }
+
     /// Positions every bubble: grouped by display + corner, stacked away from the screen edge.
     func relayout(animated: Bool, skipping fresh: Set<UUID> = []) {
+        // There can briefly be no screen at all (e.g. mid lid-close); just wait for the next pass.
+        guard let fallback = NSScreen.main ?? NSScreen.screens.first else { return }
         let groups = Dictionary(grouping: store.timers) { "\($0.displayID ?? 0)-\($0.corner.rawValue)" }
         for (_, group) in groups {
             guard let first = group.first else { continue }
-            let screen = NSScreen.screens.first { $0.timerDisplayID == first.displayID } ?? NSScreen.main ?? NSScreen.screens[0]
+            let screen = NSScreen.screens.first { $0.timerDisplayID == first.displayID } ?? fallback
             let area = screen.visibleFrame.insetBy(dx: Self.margin, dy: Self.margin)
             var offset: CGFloat = 0
             for t in group.sorted(by: { $0.placedAt < $1.placedAt }) {
@@ -67,9 +82,9 @@ final class TimerBubbles {
     /// Snaps a dropped bubble to the nearest corner of whichever screen it was dropped on.
     private func drop(_ panel: BubblePanel) {
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
-        let screen = NSScreen.screens.first { $0.frame.contains(center) }
-            ?? NSScreen.screens.min { distance(center, $0.frame) < distance(center, $1.frame) }
-            ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.min(by: { distance(center, $0.frame) < distance(center, $1.frame) })
+        else { return }
         let f = screen.visibleFrame
         let corner: ScreenCorner = center.y > f.midY
             ? (center.x < f.midX ? .topLeft : .topRight)
@@ -138,15 +153,19 @@ final class BubblePanel: NSPanel {
             dragEnded: { [weak self] in self?.dragEnded() },
             tap: { [weak self] in
                 guard let self else { return }
-                // First tap on a ringing bubble just quiets it; the controls open as usual.
-                TimerStore.shared.silence(self.timerID)
+                // Tapping a finished bubble quiets it and stops the pulse; the controls open as usual.
+                TimerStore.shared.acknowledge(self.timerID)
                 self.toggleExpanded()
             },
             interacted: { [weak self] in self?.scheduleCollapse() },
             addStep: { [weak self] in
                 guard let self else { return }
-                let top = TimerStore.shared.timers.first { $0.id == self.timerID }?.corner.isTop ?? true
-                StepEditor.shared.show(for: self.timerID, from: self.host, edge: top ? .minY : .maxY)
+                StepEditor.shared.show(for: self.timerID, from: self.host, edge: self.popoverEdge)
+            },
+            moreTime: { [weak self] in
+                guard let self else { return }
+                TimerStore.shared.acknowledge(self.timerID)
+                MoreTimeEditor.shared.show(for: self.timerID, from: self.host, edge: self.popoverEdge)
             }
         )
         let view = BubbleView(id: timerID, ui: ui, actions: actions).environmentObject(TimerStore.shared)
@@ -161,6 +180,11 @@ final class BubblePanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    /// Popovers open toward the middle of the screen: below a top-corner bubble, above a bottom one.
+    private var popoverEdge: NSRectEdge {
+        (TimerStore.shared.timers.first { $0.id == timerID }?.corner.isTop ?? true) ? .minY : .maxY
+    }
 
     // MARK: Appearance
 
@@ -238,6 +262,7 @@ struct BubbleActions {
     let tap: () -> Void
     let interacted: () -> Void
     let addStep: () -> Void
+    let moreTime: () -> Void
 }
 
 private struct BubbleView: View {
@@ -302,6 +327,17 @@ private struct BubbleView: View {
                             withAnimation(.easeOut(duration: 0.15)) { store.toggleStep(id, item.id) }
                             actions.interacted()
                         }
+                        // Right-click a step to edit, reorder or remove it.
+                        .contextMenu {
+                            Button("Edit Steps…") { actions.addStep() }
+                            Divider()
+                            Button("Move Up") { store.moveStep(id, item.id, by: -1) }
+                                .disabled(t.checklist.first?.id == item.id)
+                            Button("Move Down") { store.moveStep(id, item.id, by: 1) }
+                                .disabled(t.checklist.last?.id == item.id)
+                            Divider()
+                            Button("Delete Step") { store.removeStep(id, item.id) }
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -312,7 +348,8 @@ private struct BubbleView: View {
         .foregroundStyle(fg)
         .background(background(t, minimal: minimal))
         .overlay(shape.strokeBorder(Color.white.opacity(minimal ? 0.12 : 0.22), lineWidth: 0.5))
-        .overlay(t.finished ? DonePulse(color: minimal ? .primary : .white) : nil)
+        // Pulses until the user acknowledges it (clicks it or stops the sound).
+        .overlay(t.finished && !t.acknowledged ? DonePulse(color: minimal ? .primary : .white) : nil)
         .opacity(t.isPaused ? 0.8 : 1)
         .contentShape(shape)
         .gesture(
@@ -350,11 +387,11 @@ private struct BubbleView: View {
             if t.finished {
                 if store.ringing.contains(t.id) {
                     CircleButton(symbol: "speaker.slash.fill", help: "Stop sound", fg: fg, minimal: minimal) {
-                        store.silence(id); actions.interacted()
+                        store.acknowledge(id); actions.interacted()
                     }
                 }
-                CircleButton(symbol: "plus", help: "Add 5 minutes", fg: fg, minimal: minimal) {
-                    store.addTime(id, 300); actions.interacted()
+                CircleButton(symbol: "plus", help: "More time…", fg: fg, minimal: minimal) {
+                    actions.moreTime(); actions.interacted()
                 }
             } else {
                 CircleButton(symbol: t.isPaused ? "play.fill" : "pause.fill",

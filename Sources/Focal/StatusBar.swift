@@ -209,7 +209,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if let id = sender.representedObject as? UUID { timers.remove(id) }
     }
     @objc private func silenceTimer(_ sender: NSMenuItem) {
-        if let id = sender.representedObject as? UUID { timers.silence(id) }
+        if let id = sender.representedObject as? UUID { timers.acknowledge(id) }
     }
     @objc private func toggleStep(_ sender: NSMenuItem) {
         if let ids = sender.representedObject as? [UUID], ids.count == 2 { timers.toggleStep(ids[0], ids[1]) }

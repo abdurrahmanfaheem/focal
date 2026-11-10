@@ -46,6 +46,10 @@ private struct StepEditorView: View {
 
     private var timer: FocusTimer? { store.timers.first { $0.id == timerID } }
 
+    private var checklist: Binding<[ChecklistItem]> {
+        Binding(get: { timer?.checklist ?? [] }, set: { store.setChecklist(timerID, $0) })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -61,30 +65,7 @@ private struct StepEditorView: View {
             }
 
             if let t = timer, !t.checklist.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(t.checklist) { step in
-                        HStack(spacing: 7) {
-                            Button { store.toggleStep(timerID, step.id) } label: {
-                                Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(step.done ? t.theme.color : .secondary)
-                            }
-                            .buttonStyle(.plain)
-                            Text(step.text)
-                                .strikethrough(step.done)
-                                .foregroundStyle(step.done ? .secondary : .primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 4)
-                            Button { store.removeStep(timerID, step.id) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Remove step")
-                        }
-                    }
-                }
+                ChecklistEditor(items: checklist, checkable: true, tint: t.theme == .grey ? .gray : t.theme.color)
             }
 
             HStack(spacing: 7) {
@@ -96,7 +77,7 @@ private struct StepEditorView: View {
             }
 
             HStack {
-                Text("Return adds · Esc closes").font(.caption).foregroundStyle(.tertiary)
+                Text("Click to edit · drag ≡ to reorder").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 Button("Done") {
                     add()

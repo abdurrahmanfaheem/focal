@@ -40,13 +40,9 @@ final class TimerCreator: NSObject, NSPopoverDelegate {
 }
 
 private struct TimerCreatorView: View {
-    enum Mode: Hashable { case howMuch, whatTime }
-
     let onStart: () -> Void
     @ObservedObject private var store = TimerStore.shared
-    @State private var mode: Mode = .howMuch
-    @State private var minutes: Int
-    @State private var endTime: Date
+    @State private var choice: DurationChoice
     @State private var task = ""
     @State private var theme: TimerTheme
     @State private var sound: TimerSound
@@ -60,37 +56,18 @@ private struct TimerCreatorView: View {
     @FocusState private var taskFocused: Bool
     @FocusState private var stepFocused: Bool
 
-    private static let presets = [5, 10, 15, 25, 45, 60]
-
     init(onStart: @escaping () -> Void) {
         self.onStart = onStart
         let store = TimerStore.shared
-        _minutes = State(initialValue: store.lastMinutes)
+        _choice = State(initialValue: DurationChoice(minutes: store.lastMinutes))
         _theme = State(initialValue: store.lastTheme)
         _sound = State(initialValue: store.lastSound)
         _alert = State(initialValue: store.lastAlert)
         _alertCount = State(initialValue: store.lastAlertCount)
         _style = State(initialValue: store.lastStyle)
-        // Default end time: the next quarter hour that's at least 10 minutes away.
-        let cal = Calendar.current
-        let soon = Date().addingTimeInterval(10 * 60)
-        let m = cal.component(.minute, from: soon)
-        let rounded = cal.date(byAdding: .minute, value: (15 - m % 15) % 15, to: soon) ?? soon
-        _endTime = State(initialValue: cal.date(bySetting: .second, value: 0, of: rounded) ?? rounded)
     }
 
-    /// Seconds the timer will run for, whichever way it was specified.
-    private var seconds: TimeInterval {
-        switch mode {
-        case .howMuch:
-            return TimeInterval(max(1, minutes) * 60)
-        case .whatTime:
-            var target = endTime
-            // A time that's already passed today means tomorrow.
-            while target <= Date() { target = Calendar.current.date(byAdding: .day, value: 1, to: target) ?? target.addingTimeInterval(86400) }
-            return target.timeIntervalSinceNow.rounded()
-        }
-    }
+    private var seconds: TimeInterval { choice.seconds }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -114,17 +91,7 @@ private struct TimerCreatorView: View {
 
             if showStyles { stylePicker }
 
-            Picker("", selection: $mode) {
-                Text("How much?").tag(Mode.howMuch)
-                Text("What time?").tag(Mode.whatTime)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            Group {
-                if mode == .howMuch { howMuch } else { whatTime }
-            }
-            .frame(minHeight: 64, alignment: .top)
+            DurationPicker(choice: $choice, tint: theme == .grey ? .gray : theme.color)
 
             TextField("What are you working on? (optional)", text: $task)
                 .textFieldStyle(.roundedBorder)
@@ -173,46 +140,7 @@ private struct TimerCreatorView: View {
         .onChange(of: style) { _, new in store.lastStyle = new }
     }
 
-    private var howMuch: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                ForEach(Self.presets, id: \.self) { m in
-                    Button { minutes = m } label: {
-                        Text(m == 60 ? "1h" : "\(m)m")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(minutes == m ? theme.color.opacity(0.9) : Color.primary.opacity(0.07)))
-                            .foregroundStyle(minutes == m ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            HStack(spacing: 6) {
-                TextField("", value: $minutes, format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 54)
-                Stepper("", value: $minutes, in: 1...1440, step: 5).labelsHidden()
-                Text("min").foregroundStyle(.secondary)
-                Spacer()
-                Text("Ends at \(Date().addingTimeInterval(seconds).formatted(date: .omitted, time: .shortened))")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
 
-    private var whatTime: some View {
-        HStack {
-            DatePicker("", selection: $endTime, displayedComponents: .hourAndMinute)
-                .labelsHidden()
-                .datePickerStyle(.stepperField)
-            Spacer()
-            Text("\(TimeFormat.short(seconds)) from now")
-                .font(.callout).foregroundStyle(.secondary)
-        }
-    }
 
     /// The bubble draws its icon white on the theme colour (Minimal uses the system label colour).
     private var iconColor: Color { theme == .grey ? .primary : .white }
@@ -303,23 +231,11 @@ private struct TimerCreatorView: View {
     }
 
     /// Optional checklist: each Return adds a step and keeps the cursor here for the next one.
+    /// Steps already added can be edited in place and dragged into a new order.
     private var stepsEditor: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(steps) { step in
-                HStack(spacing: 7) {
-                    Image(systemName: "circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Text(step.text).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Button { steps.removeAll { $0.id == step.id } } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Remove step")
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            if !steps.isEmpty {
+                ChecklistEditor(items: $steps, checkable: false)
             }
             HStack(spacing: 7) {
                 Image(systemName: "plus.circle")
@@ -408,7 +324,7 @@ private struct TimerCreatorView: View {
     private func start() {
         let s = seconds
         guard s >= 1 else { return }
-        if mode == .howMuch { store.lastMinutes = max(1, minutes) }
+        if choice.mode == .howMuch { store.lastMinutes = max(1, choice.minutes) }
         // A step still sitting in the field counts too.
         store.start(duration: s, task: task, theme: theme, sound: sound, alert: alert, alertCount: alertCount,
                     steps: steps.map(\.text) + [newStep], style: style)

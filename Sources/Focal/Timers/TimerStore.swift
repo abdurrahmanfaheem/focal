@@ -79,6 +79,8 @@ struct FocusTimer: Codable, Identifiable, Equatable {
     var endDate: Date
     var pausedRemaining: TimeInterval?
     var finished = false
+    /// The user has seen the finished timer (clicked it / stopped the sound), so it stops pulsing.
+    var acknowledged = false
     var corner: ScreenCorner = .topRight
     var displayID: UInt32?
     /// Stacking order within a corner; refreshed whenever the bubble is dropped somewhere.
@@ -117,6 +119,7 @@ struct FocusTimer: Codable, Identifiable, Equatable {
         endDate = try c.decode(Date.self, forKey: .endDate)
         pausedRemaining = try c.decodeIfPresent(TimeInterval.self, forKey: .pausedRemaining)
         finished = try c.decodeIfPresent(Bool.self, forKey: .finished) ?? false
+        acknowledged = try c.decodeIfPresent(Bool.self, forKey: .acknowledged) ?? false
         corner = try c.decodeIfPresent(ScreenCorner.self, forKey: .corner) ?? .topRight
         displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
         placedAt = try c.decodeIfPresent(Date.self, forKey: .placedAt) ?? Date()
@@ -224,6 +227,7 @@ final class TimerStore: ObservableObject {
         update(id) { t in
             if t.finished {
                 t.finished = false
+                t.acknowledged = false
                 t.duration = seconds
                 t.endDate = Date().addingTimeInterval(seconds)
                 t.pausedRemaining = nil
@@ -266,6 +270,21 @@ final class TimerStore: ObservableObject {
 
     func removeStep(_ id: UUID, _ stepID: UUID) {
         update(id) { $0.checklist.removeAll { $0.id == stepID } }
+    }
+
+    /// Replaces the whole checklist (edits and reordering from the checklist popup).
+    func setChecklist(_ id: UUID, _ items: [ChecklistItem]) {
+        update(id) { $0.checklist = items }
+    }
+
+    func moveStep(_ id: UUID, _ stepID: UUID, by offset: Int) {
+        update(id) { t in
+            guard let i = t.checklist.firstIndex(where: { $0.id == stepID }) else { return }
+            let j = max(0, min(t.checklist.count - 1, i + offset))
+            guard i != j else { return }
+            let item = t.checklist.remove(at: i)
+            t.checklist.insert(item, at: j)
+        }
     }
 
     func move(_ id: UUID, to corner: ScreenCorner, displayID: UInt32?) {
@@ -332,6 +351,14 @@ final class TimerStore: ObservableObject {
         }
         RunLoop.main.add(repeater, forMode: .common)
         alarms[id] = repeater
+    }
+
+    /// The user has dealt with a finished timer: stop its sound and its pulsing (but keep it).
+    func acknowledge(_ id: UUID) {
+        silence(id)
+        if timers.first(where: { $0.id == id })?.finished == true {
+            update(id) { $0.acknowledged = true }
+        }
     }
 
     /// Stops a finished timer's sound without dismissing the timer.

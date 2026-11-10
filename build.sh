@@ -32,7 +32,9 @@ for arg in "$@"; do
     pkill -x Focal 2>/dev/null || true
     # Wait for the old copy to fully quit, or macOS refuses the launch (error -600).
     for _ in $(seq 1 50); do pgrep -x Focal >/dev/null || break; sleep 0.1; done
-    open "$APP"
+    # Launch Services can lag a moment behind the old process exiting; give it a beat, retry once.
+    sleep 0.4
+    open "$APP" 2>/dev/null || { sleep 1.2; open "$APP"; }
   fi
 done
 exit 0
