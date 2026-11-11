@@ -254,6 +254,10 @@ final class TimerStore: ObservableObject {
         tick(chime: false)
     }
 
+    func setTask(_ id: UUID, _ text: String) {
+        update(id) { $0.task = text }
+    }
+
     // MARK: Checklist
 
     func toggleStep(_ id: UUID, _ stepID: UUID) {

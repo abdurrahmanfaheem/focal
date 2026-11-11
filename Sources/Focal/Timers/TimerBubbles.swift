@@ -72,6 +72,8 @@ final class TimerBubbles {
                 let y = t.corner.isTop ? area.maxY - offset - size.height : area.minY + offset
                 offset += size.height + Self.spacing
                 panel.alignTrailing = !t.corner.isLeft
+                // A drag can only be in progress while the button is actually held down.
+                if panel.isDragging, NSEvent.pressedMouseButtons & 1 == 0 { panel.cancelDrag() }
                 guard !panel.isDragging else { continue }
                 let frame = NSRect(x: x, y: y, width: size.width, height: size.height)
                 panel.move(to: frame, animated: animated && !fresh.contains(t.id))
@@ -149,8 +151,6 @@ final class BubblePanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let actions = BubbleActions(
-            dragChanged: { [weak self] in self?.dragChanged() },
-            dragEnded: { [weak self] in self?.dragEnded() },
             tap: { [weak self] in
                 guard let self else { return }
                 // Tapping a finished bubble quiets it and stops the pulse; the controls open as usual.
@@ -220,19 +220,44 @@ final class BubblePanel: NSPanel {
 
     // MARK: Interaction
 
-    private func dragChanged() {
-        let mouse = NSEvent.mouseLocation
-        if dragStartMouse == nil {
-            dragStartMouse = mouse
+    /// Dragging is tracked at the window level rather than with a SwiftUI gesture: the window keeps
+    /// receiving the drag events as it crosses any number of displays (a SwiftUI gesture can be
+    /// dropped mid-drag when the window moves to a screen with a different pixel density, which
+    /// left bubbles stranded between displays).
+    private var pressPoint: CGPoint?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            pressPoint = NSEvent.mouseLocation
             dragStartOrigin = frame.origin
+        case .leftMouseDragged:
+            guard let start = pressPoint else { break }
+            let mouse = NSEvent.mouseLocation
+            if dragStartMouse == nil, hypot(mouse.x - start.x, mouse.y - start.y) > 3 {
+                dragStartMouse = start
+            }
+            if dragStartMouse != nil {
+                setFrameOrigin(CGPoint(x: dragStartOrigin.x + mouse.x - start.x, y: dragStartOrigin.y + mouse.y - start.y))
+                return          // the drag is ours — don't let the bubble treat it as a click
+            }
+        case .leftMouseUp:
+            pressPoint = nil
+            if dragStartMouse != nil {
+                dragStartMouse = nil
+                onDrop?(self)
+                return
+            }
+        default:
+            break
         }
-        guard let start = dragStartMouse else { return }
-        setFrameOrigin(CGPoint(x: dragStartOrigin.x + mouse.x - start.x, y: dragStartOrigin.y + mouse.y - start.y))
+        super.sendEvent(event)
     }
 
-    private func dragEnded() {
+    /// Clears a drag that never received its mouse-up, and snaps the bubble back to its corner.
+    func cancelDrag() {
+        pressPoint = nil
         dragStartMouse = nil
-        onDrop?(self)
     }
 
     private func toggleExpanded() {
@@ -257,8 +282,6 @@ final class BubblePanel: NSPanel {
 // MARK: - Bubble view
 
 struct BubbleActions {
-    let dragChanged: () -> Void
-    let dragEnded: () -> Void
     let tap: () -> Void
     let interacted: () -> Void
     let addStep: () -> Void
@@ -310,7 +333,8 @@ private struct BubbleView: View {
             }
             .padding(.leading, 9)
             .padding(.trailing, ui.expanded ? 9 : 15)
-            .frame(height: 46)
+            .padding(.vertical, 6)
+            .frame(minHeight: 46)
             // Only the top row (icon, countdown, task) opens the controls; the checklist below
             // is just for ticking steps off.
             .contentShape(Rectangle())
@@ -352,11 +376,6 @@ private struct BubbleView: View {
         .overlay(t.finished && !t.acknowledged ? DonePulse(color: minimal ? .primary : .white) : nil)
         .opacity(t.isPaused ? 0.8 : 1)
         .contentShape(shape)
-        .gesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                .onChanged { _ in actions.dragChanged() }
-                .onEnded { _ in actions.dragEnded() }
-        )
         .fixedSize()
         .padding(1)
     }
@@ -366,18 +385,17 @@ private struct BubbleView: View {
     private func subtitle(_ t: FocusTimer) -> some View {
         let count = t.checklist.isEmpty ? nil : "\(t.stepsDone)/\(t.checklist.count)"
         if !t.task.isEmpty || count != nil {
-            HStack(spacing: 5) {
+            HStack(alignment: .lastTextBaseline, spacing: 5) {
                 if !t.task.isEmpty {
-                    Text(t.task)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 160, alignment: .leading)
+                    WrappedText(t.task, size: 11, weight: .medium, maxWidth: 200)
                 }
                 if let count {
-                    Text(t.task.isEmpty ? "\(count) done" : count).monospacedDigit().opacity(0.75)
+                    Text(t.task.isEmpty ? "\(count) done" : count)
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .opacity(0.75)
                 }
             }
-            .font(.system(size: 11, weight: .medium))
             .opacity(0.82)
         }
     }
@@ -426,21 +444,50 @@ private struct ChecklistRow: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 7) {
+            HStack(alignment: .top, spacing: 7) {
                 Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 13, weight: .medium))
-                Text(item.text)
-                    .font(.system(size: 12, weight: .medium))
-                    .strikethrough(item.done, color: fg.opacity(0.7))
+                    .padding(.top, 0.5)
+                WrappedText(item.text, size: 12, weight: .medium, maxWidth: 230, strike: item.done, strikeColor: fg.opacity(0.7))
                     .opacity(item.done ? 0.55 : 0.95)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 220, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(item.text)
+    }
+}
+
+/// Text that shows in full: as wide as it needs up to `maxWidth`, then wraps onto more lines.
+private struct WrappedText: View {
+    let text: String
+    let size: CGFloat
+    let weight: Font.Weight
+    let maxWidth: CGFloat
+    var strike = false
+    var strikeColor: Color? = nil
+
+    init(_ text: String, size: CGFloat, weight: Font.Weight, maxWidth: CGFloat, strike: Bool = false, strikeColor: Color? = nil) {
+        self.text = text
+        self.size = size
+        self.weight = weight
+        self.maxWidth = maxWidth
+        self.strike = strike
+        self.strikeColor = strikeColor
+    }
+
+    private var width: CGFloat {
+        let nsWeight: NSFont.Weight = weight == .semibold ? .semibold : (weight == .bold ? .bold : .medium)
+        let natural = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: nsWeight)]).width
+        return min(maxWidth, ceil(natural) + 2)
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: size, weight: weight))
+            .strikethrough(strike, color: strikeColor)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: width, alignment: .leading)
     }
 }
 

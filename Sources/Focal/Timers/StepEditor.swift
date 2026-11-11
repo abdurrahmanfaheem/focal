@@ -50,13 +50,21 @@ private struct StepEditorView: View {
         Binding(get: { timer?.checklist ?? [] }, set: { store.setChecklist(timerID, $0) })
     }
 
+    /// The timer's name ("What are you working on?"), editable right here.
+    private var name: Binding<String> {
+        Binding(get: { timer?.task ?? "" }, set: { store.setTask(timerID, $0) })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(timer.map { $0.task.isEmpty ? "Checklist" : $0.task } ?? "Checklist")
+            HStack(alignment: .firstTextBaseline) {
+                // Click the title to rename the timer; long names wrap rather than being cut off.
+                TextField("Name this timer", text: name, axis: .vertical)
+                    .textFieldStyle(.plain)
                     .font(.headline)
-                    .lineLimit(1)
-                Spacer()
+                    .lineLimit(1...4)
+                    .help("Click to rename")
+                Spacer(minLength: 8)
                 if let t = timer, !t.checklist.isEmpty {
                     Text("\(t.stepsDone)/\(t.checklist.count)")
                         .monospacedDigit()
