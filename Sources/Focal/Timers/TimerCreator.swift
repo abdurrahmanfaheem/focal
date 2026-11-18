@@ -53,6 +53,7 @@ private struct TimerCreatorView: View {
     @State private var firstStyle: TimerStyle?   // leftmost tile showing in the style scroller
     @State private var steps: [ChecklistItem] = []
     @State private var newStep = ""
+    @State private var newStepIndent = 0
     @FocusState private var taskFocused: Bool
     @FocusState private var stepFocused: Bool
 
@@ -237,16 +238,9 @@ private struct TimerCreatorView: View {
             if !steps.isEmpty {
                 ChecklistEditor(items: $steps, checkable: false)
             }
-            HStack(spacing: 7) {
-                Image(systemName: "plus.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                TextField(steps.isEmpty ? "Add a checklist step (optional)" : "Add another step",
-                          text: $newStep)
-                    .textFieldStyle(.plain)
-                    .focused($stepFocused)
-                    .onSubmit(addStep)
-            }
+            NewStepField(text: $newStep, indent: $newStepIndent, previous: steps.last,
+                         placeholder: steps.isEmpty ? "Add a checklist step (optional)" : "Add another step",
+                         focus: $stepFocused, onAdd: addStep)
         }
         .font(.callout)
         .padding(.horizontal, 4)
@@ -255,7 +249,8 @@ private struct TimerCreatorView: View {
     private func addStep() {
         let text = newStep.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        steps.append(ChecklistItem(text: text))
+        steps.append(ChecklistItem(text: text, indent: newStepIndent))
+        steps = steps.normalized()
         newStep = ""
         DispatchQueue.main.async { stepFocused = true }
     }
@@ -327,7 +322,9 @@ private struct TimerCreatorView: View {
         if choice.mode == .howMuch { store.lastMinutes = max(1, choice.minutes) }
         // A step still sitting in the field counts too.
         store.start(duration: s, task: task, theme: theme, sound: sound, alert: alert, alertCount: alertCount,
-                    steps: steps.map(\.text) + [newStep], style: style)
+                    steps: steps + (newStep.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? [] : [ChecklistItem(text: newStep, indent: newStepIndent)]),
+                    style: style)
         onStart()
     }
 }

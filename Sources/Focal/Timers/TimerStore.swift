@@ -69,6 +69,82 @@ struct ChecklistItem: Codable, Identifiable, Equatable {
     var id = UUID()
     var text: String
     var done = false
+    /// 0 = a top-level step, 1 = a sub-step of the step above, 2 = a sub-sub-step.
+    var indent = 0
+
+    static let maxIndent = 2
+
+    init(id: UUID = UUID(), text: String, done: Bool = false, indent: Int = 0) {
+        self.id = id
+        self.text = text
+        self.done = done
+        self.indent = indent
+    }
+
+    // Tolerant decoding: steps saved before sub-steps existed load as top-level steps.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        done = try c.decodeIfPresent(Bool.self, forKey: .done) ?? false
+        indent = try c.decodeIfPresent(Int.self, forKey: .indent) ?? 0
+    }
+}
+
+/// Checklists are stored flat; a step's sub-steps are the steps right after it with a deeper indent.
+extension Array where Element == ChecklistItem {
+    /// Index just past a step's sub-steps (so `i..<subtreeEnd(i)` is the step and everything under it).
+    func subtreeEnd(_ i: Int) -> Int {
+        var j = i + 1
+        while j < count, self[j].indent > self[i].indent { j += 1 }
+        return j
+    }
+
+    /// Keeps the nesting valid (a step can sit at most one level deeper than the one above it) and
+    /// makes every parent's tick follow its sub-steps: done exactly when all of them are done.
+    func normalized() -> [ChecklistItem] {
+        var items = self
+        var previous = -1
+        for i in items.indices {
+            items[i].indent = Swift.max(0, Swift.min(items[i].indent, previous + 1, ChecklistItem.maxIndent))
+            previous = items[i].indent
+        }
+        for i in items.indices.reversed() {
+            let level = items[i].indent
+            var j = i + 1
+            var children: [Int] = []
+            while j < items.count, items[j].indent > level {
+                if items[j].indent == level + 1 { children.append(j) }
+                j += 1
+            }
+            if !children.isEmpty { items[i].done = children.allSatisfy { items[$0].done } }
+        }
+        return items
+    }
+
+    /// Ticking a step ticks (or unticks) everything under it; its parents then follow along.
+    mutating func toggle(_ id: UUID) {
+        guard let i = firstIndex(where: { $0.id == id }) else { return }
+        let done = !self[i].done
+        for k in i..<subtreeEnd(i) { self[k].done = done }
+        self = normalized()
+    }
+
+    /// Indents (+1) or outdents (−1) a step together with its sub-steps.
+    mutating func shift(_ id: UUID, by delta: Int) {
+        guard let i = firstIndex(where: { $0.id == id }) else { return }
+        for k in i..<subtreeEnd(i) { self[k].indent += delta }
+        self = normalized()
+    }
+
+    func canIndent(_ id: UUID) -> Bool {
+        guard let i = firstIndex(where: { $0.id == id }), i > 0 else { return false }
+        return self[i].indent <= self[i - 1].indent && self[i].indent < ChecklistItem.maxIndent
+    }
+
+    func canOutdent(_ id: UUID) -> Bool {
+        first(where: { $0.id == id }).map { $0.indent > 0 } ?? false
+    }
 }
 
 struct FocusTimer: Codable, Identifiable, Equatable {
@@ -130,7 +206,9 @@ struct FocusTimer: Codable, Identifiable, Equatable {
         style = (try? c.decodeIfPresent(TimerStyle.self, forKey: .style)) ?? .ring
     }
 
-    var stepsDone: Int { checklist.filter(\.done).count }
+    /// Progress counts top-level steps; a step with sub-steps counts once, when all of them are done.
+    var stepsDone: Int { checklist.filter { $0.indent == 0 && $0.done }.count }
+    var stepsTotal: Int { checklist.filter { $0.indent == 0 }.count }
 
     var isPaused: Bool { pausedRemaining != nil }
 
@@ -189,7 +267,7 @@ final class TimerStore: ObservableObject {
     // MARK: Actions
 
     func start(duration: TimeInterval, task: String, theme: TimerTheme,
-               sound: TimerSound? = nil, alert: AlertRepeat? = nil, alertCount: Int? = nil, steps: [String] = [],
+               sound: TimerSound? = nil, alert: AlertRepeat? = nil, alertCount: Int? = nil, steps: [ChecklistItem] = [],
                style: TimerStyle? = nil) {
         guard duration >= 1 else { return }
         let main = NSScreen.main ?? NSScreen.screens.first
@@ -198,8 +276,8 @@ final class TimerStore: ObservableObject {
                            corner: .topRight, displayID: main?.timerDisplayID,
                            sound: sound ?? lastSound, alert: alert ?? lastAlert,
                            alertCount: max(2, min(alertCount ?? lastAlertCount, 20)),
-                           checklist: steps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                               .filter { !$0.isEmpty }.map { ChecklistItem(text: $0) },
+                           checklist: steps.map { ChecklistItem(text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), indent: $0.indent) }
+                               .filter { !$0.text.isEmpty }.normalized(),
                            style: style ?? lastStyle)
         lastTheme = theme
         lastSound = t.sound
@@ -261,24 +339,32 @@ final class TimerStore: ObservableObject {
     // MARK: Checklist
 
     func toggleStep(_ id: UUID, _ stepID: UUID) {
+        update(id) { $0.checklist.toggle(stepID) }
+    }
+
+    func addStep(_ id: UUID, _ text: String, indent: Int = 0) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         update(id) { t in
-            if let i = t.checklist.firstIndex(where: { $0.id == stepID }) { t.checklist[i].done.toggle() }
+            t.checklist.append(ChecklistItem(text: text, indent: indent))
+            t.checklist = t.checklist.normalized()
         }
     }
 
-    func addStep(_ id: UUID, _ text: String) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        update(id) { $0.checklist.append(ChecklistItem(text: text)) }
+    func removeStep(_ id: UUID, _ stepID: UUID) {
+        update(id) { t in
+            t.checklist.removeAll { $0.id == stepID }
+            t.checklist = t.checklist.normalized()
+        }
     }
 
-    func removeStep(_ id: UUID, _ stepID: UUID) {
-        update(id) { $0.checklist.removeAll { $0.id == stepID } }
+    func shiftStep(_ id: UUID, _ stepID: UUID, by delta: Int) {
+        update(id) { $0.checklist.shift(stepID, by: delta) }
     }
 
     /// Replaces the whole checklist (edits and reordering from the checklist popup).
     func setChecklist(_ id: UUID, _ items: [ChecklistItem]) {
-        update(id) { $0.checklist = items }
+        update(id) { $0.checklist = items.normalized() }
     }
 
     func moveStep(_ id: UUID, _ stepID: UUID, by offset: Int) {
@@ -288,14 +374,15 @@ final class TimerStore: ObservableObject {
             guard i != j else { return }
             let item = t.checklist.remove(at: i)
             t.checklist.insert(item, at: j)
+            t.checklist = t.checklist.normalized()
         }
     }
 
-    func move(_ id: UUID, to corner: ScreenCorner, displayID: UInt32?) {
+    func move(_ id: UUID, to corner: ScreenCorner, displayID: UInt32?, order: Date = Date()) {
         update(id) { t in
             t.corner = corner
             t.displayID = displayID
-            t.placedAt = Date()
+            t.placedAt = order
         }
     }
 

@@ -41,6 +41,7 @@ final class TimerBubbles {
             let panel = BubblePanel(timerID: t.id)
             panel.onLayoutChange = { [weak self] in self?.relayout(animated: true) }
             panel.onDrop = { [weak self] panel in self?.drop(panel) }
+            panel.onDragMove = { [weak self] panel in self?.dragMoved(panel) }
             panels[t.id] = panel
             added.append(panel)
         }
@@ -55,17 +56,34 @@ final class TimerBubbles {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.relayout(animated: false) }
     }
 
+    /// Where a dragged bubble would land: a display, a corner, and a slot in that corner's stack.
+    private struct DropTarget: Equatable {
+        let displayID: UInt32
+        let corner: ScreenCorner
+        let index: Int
+        var key: String { "\(displayID)-\(corner.rawValue)" }
+    }
+
+    /// The bubble being dragged right now and the slot it's hovering over.
+    private var preview: (id: UUID, target: DropTarget)?
+
+    private static func key(_ t: FocusTimer) -> String { "\(t.displayID ?? 0)-\(t.corner.rawValue)" }
+
     /// Positions every bubble: grouped by display + corner, stacked away from the screen edge.
+    /// While a bubble is being dragged, its old spot closes up and a gap opens where it would land.
     func relayout(animated: Bool, skipping fresh: Set<UUID> = []) {
         // There can briefly be no screen at all (e.g. mid lid-close); just wait for the next pass.
         guard let fallback = NSScreen.main ?? NSScreen.screens.first else { return }
-        let groups = Dictionary(grouping: store.timers) { "\($0.displayID ?? 0)-\($0.corner.rawValue)" }
-        for (_, group) in groups {
+        let draggedID = preview?.id
+        let gapHeight = draggedID.flatMap { panels[$0]?.idealSize.height } ?? 0
+        let groups = Dictionary(grouping: store.timers.filter { $0.id != draggedID }, by: Self.key)
+        for (key, group) in groups {
             guard let first = group.first else { continue }
             let screen = NSScreen.screens.first { $0.timerDisplayID == first.displayID } ?? fallback
             let area = screen.visibleFrame.insetBy(dx: Self.margin, dy: Self.margin)
             var offset: CGFloat = 0
-            for t in group.sorted(by: { $0.placedAt < $1.placedAt }) {
+            for (i, t) in group.sorted(by: { $0.placedAt < $1.placedAt }).enumerated() {
+                if let p = preview, p.target.key == key, p.target.index == i { offset += gapHeight + Self.spacing }
                 guard let panel = panels[t.id] else { continue }
                 let size = panel.idealSize
                 let x = t.corner.isLeft ? area.minX : area.maxX - size.width
@@ -79,20 +97,71 @@ final class TimerBubbles {
                 panel.move(to: frame, animated: animated && !fresh.contains(t.id))
             }
         }
+        // A drag that lost its mouse-up (shouldn't happen, but never leave a bubble stranded).
+        if let id = draggedID, let panel = panels[id], NSEvent.pressedMouseButtons & 1 == 0 {
+            panel.cancelDrag()
+            preview = nil
+            relayout(animated: animated)
+        }
     }
 
-    /// Snaps a dropped bubble to the nearest corner of whichever screen it was dropped on.
-    private func drop(_ panel: BubblePanel) {
+    /// The corner and stack slot under a dragged bubble: whichever corner of the screen it's over is
+    /// nearest, and the slot whose position it has passed.
+    private func target(for panel: BubblePanel) -> DropTarget? {
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
             ?? NSScreen.screens.min(by: { distance(center, $0.frame) < distance(center, $1.frame) })
-        else { return }
+        else { return nil }
         let f = screen.visibleFrame
         let corner: ScreenCorner = center.y > f.midY
             ? (center.x < f.midX ? .topLeft : .topRight)
             : (center.x < f.midX ? .bottomLeft : .bottomRight)
-        store.move(panel.timerID, to: corner, displayID: screen.timerDisplayID)
+        let displayID = screen.timerDisplayID
+        let siblings = store.timers
+            .filter { $0.id != panel.timerID && ($0.displayID ?? 0) == displayID && $0.corner == corner }
+            .sorted { $0.placedAt < $1.placedAt }
+        let area = f.insetBy(dx: Self.margin, dy: Self.margin)
+        var offset: CGFloat = 0
+        var index = 0
+        for t in siblings {
+            let h = panels[t.id]?.idealSize.height ?? 46
+            let slotMid = corner.isTop ? area.maxY - offset - h / 2 : area.minY + offset + h / 2
+            // Slots nearer the corner than the dragged bubble come before it.
+            if corner.isTop ? slotMid > center.y : slotMid < center.y { index += 1 }
+            offset += h + Self.spacing
+        }
+        return DropTarget(displayID: displayID, corner: corner, index: index)
+    }
+
+    /// Live preview while dragging: the bubbles in the target corner slide apart to show the slot.
+    private func dragMoved(_ panel: BubblePanel) {
+        guard let t = target(for: panel) else { return }
+        if preview?.id == panel.timerID, preview?.target == t { return }
+        preview = (panel.timerID, t)
         relayout(animated: true)
+    }
+
+    /// Drops the bubble into the slot it was hovering over.
+    private func drop(_ panel: BubblePanel) {
+        defer { preview = nil; relayout(animated: true) }
+        guard let t = target(for: panel) else { return }
+        let siblings = store.timers
+            .filter { $0.id != panel.timerID && ($0.displayID ?? 0) == t.displayID && $0.corner == t.corner }
+            .sorted { $0.placedAt < $1.placedAt }
+        // Stack order is by `placedAt`, so give it a time that falls between its new neighbours.
+        let order: Date
+        if siblings.isEmpty {
+            order = Date()
+        } else if t.index <= 0 {
+            order = siblings[0].placedAt.addingTimeInterval(-1)
+        } else if t.index >= siblings.count {
+            order = siblings[siblings.count - 1].placedAt.addingTimeInterval(1)
+        } else {
+            let a = siblings[t.index - 1].placedAt.timeIntervalSinceReferenceDate
+            let b = siblings[t.index].placedAt.timeIntervalSinceReferenceDate
+            order = Date(timeIntervalSinceReferenceDate: (a + b) / 2)
+        }
+        store.move(panel.timerID, to: t.corner, displayID: t.displayID, order: order)
     }
 
     private func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
@@ -116,6 +185,9 @@ final class BubblePanel: NSPanel {
     let ui = BubbleUI()
     var onLayoutChange: (() -> Void)?
     var onDrop: ((BubblePanel) -> Void)?
+    var onDragMove: ((BubblePanel) -> Void)?
+    /// Where the panel was last told to go, so repeated layout passes don't restart its animation.
+    private var lastTarget: NSRect?
 
     private var host: NSView!
     private var dragStartMouse: CGPoint?
@@ -205,6 +277,8 @@ final class BubblePanel: NSPanel {
     }
 
     func move(to frame: NSRect, animated: Bool) {
+        if animated, frame == lastTarget { return }       // already on its way there
+        lastTarget = frame
         guard frame != self.frame else { return }
         if animated, isVisible {
             NSAnimationContext.runAnimationGroup { ctx in
@@ -236,9 +310,11 @@ final class BubblePanel: NSPanel {
             let mouse = NSEvent.mouseLocation
             if dragStartMouse == nil, hypot(mouse.x - start.x, mouse.y - start.y) > 3 {
                 dragStartMouse = start
+                lastTarget = nil
             }
             if dragStartMouse != nil {
                 setFrameOrigin(CGPoint(x: dragStartOrigin.x + mouse.x - start.x, y: dragStartOrigin.y + mouse.y - start.y))
+                onDragMove?(self)
                 return          // the drag is ours — don't let the bubble treat it as a click
             }
         case .leftMouseUp:
@@ -258,6 +334,7 @@ final class BubblePanel: NSPanel {
     func cancelDrag() {
         pressPoint = nil
         dragStartMouse = nil
+        lastTarget = nil
     }
 
     private func toggleExpanded() {
@@ -346,14 +423,28 @@ private struct BubbleView: View {
                     .frame(height: 0.5)
                     .padding(.horizontal, 12)
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(t.checklist) { item in
+                    ForEach(Array(t.checklist.enumerated()), id: \.element.id) { index, item in
+                        // A main task with sub-steps is its own section: a hairline (the same one as under
+                        // the title) goes above it and after its sub-steps, so each group stands apart.
+                        if item.indent == 0 && index > 0 && (t.checklist[index - 1].indent > 0 || hasSubsteps(t.checklist, index)) {
+                            Rectangle()
+                                .fill(fg.opacity(0.18))
+                                .frame(height: 0.5)
+                                .padding(.vertical, 2)
+                        }
                         ChecklistRow(item: item, fg: fg) {
                             withAnimation(.easeOut(duration: 0.15)) { store.toggleStep(id, item.id) }
                             actions.interacted()
                         }
-                        // Right-click a step to edit, reorder or remove it.
+                        .padding(.leading, CGFloat(item.indent) * 16)
+                        // Right-click a step to edit, nest, reorder or remove it.
                         .contextMenu {
                             Button("Edit Steps…") { actions.addStep() }
+                            Divider()
+                            Button("Make Sub-step") { store.shiftStep(id, item.id, by: 1) }
+                                .disabled(!t.checklist.canIndent(item.id))
+                            Button("Move Out") { store.shiftStep(id, item.id, by: -1) }
+                                .disabled(!t.checklist.canOutdent(item.id))
                             Divider()
                             Button("Move Up") { store.moveStep(id, item.id, by: -1) }
                                 .disabled(t.checklist.first?.id == item.id)
@@ -380,10 +471,14 @@ private struct BubbleView: View {
         .padding(1)
     }
 
+    private func hasSubsteps(_ list: [ChecklistItem], _ index: Int) -> Bool {
+        index + 1 < list.count && list[index + 1].indent > list[index].indent
+    }
+
     /// Task name, plus "2/5" progress when there's a checklist.
     @ViewBuilder
     private func subtitle(_ t: FocusTimer) -> some View {
-        let count = t.checklist.isEmpty ? nil : "\(t.stepsDone)/\(t.checklist.count)"
+        let count = t.checklist.isEmpty ? nil : "\(t.stepsDone)/\(t.stepsTotal)"
         if !t.task.isEmpty || count != nil {
             HStack(alignment: .lastTextBaseline, spacing: 5) {
                 if !t.task.isEmpty {

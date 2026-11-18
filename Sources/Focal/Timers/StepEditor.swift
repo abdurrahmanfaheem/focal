@@ -42,6 +42,7 @@ private struct StepEditorView: View {
     let onDone: () -> Void
     @ObservedObject private var store = TimerStore.shared
     @State private var text = ""
+    @State private var indent = 0
     @FocusState private var focused: Bool
 
     private var timer: FocusTimer? { store.timers.first { $0.id == timerID } }
@@ -66,7 +67,7 @@ private struct StepEditorView: View {
                     .help("Click to rename")
                 Spacer(minLength: 8)
                 if let t = timer, !t.checklist.isEmpty {
-                    Text("\(t.stepsDone)/\(t.checklist.count)")
+                    Text("\(t.stepsDone)/\(t.stepsTotal)")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
@@ -76,13 +77,8 @@ private struct StepEditorView: View {
                 ChecklistEditor(items: checklist, checkable: true, tint: t.theme == .grey ? .gray : t.theme.color)
             }
 
-            HStack(spacing: 7) {
-                Image(systemName: "plus.circle").foregroundStyle(.secondary)
-                TextField("Add a step", text: $text)
-                    .textFieldStyle(.plain)
-                    .focused($focused)
-                    .onSubmit(add)
-            }
+            NewStepField(text: $text, indent: $indent, previous: timer?.checklist.last,
+                         focus: $focused, onAdd: add)
 
             HStack {
                 Text("Click to edit · drag ≡ to reorder").font(.caption).foregroundStyle(.tertiary)
@@ -101,7 +97,7 @@ private struct StepEditorView: View {
     }
 
     private func add() {
-        store.addStep(timerID, text)
+        store.addStep(timerID, text, indent: indent)
         text = ""
         DispatchQueue.main.async { focused = true }
     }

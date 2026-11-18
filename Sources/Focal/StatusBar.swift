@@ -135,9 +135,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
             if !t.checklist.isEmpty {
                 sub.addItem(.separator())
-                sub.addItem(NSMenuItem.sectionHeader(title: "Checklist  \(t.stepsDone)/\(t.checklist.count)"))
+                sub.addItem(NSMenuItem.sectionHeader(title: "Checklist  \(t.stepsDone)/\(t.stepsTotal)"))
                 for step in t.checklist {
                     let item = NSMenuItem(title: step.text, action: #selector(toggleStep(_:)), keyEquivalent: "")
+                    item.indentationLevel = step.indent
                     item.target = self
                     item.state = step.done ? .on : .off
                     item.representedObject = [t.id, step.id]
