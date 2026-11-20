@@ -239,6 +239,9 @@ final class TimerStore: ObservableObject {
     @Published var lastAlertCount: Int { didSet { UserDefaults.standard.set(lastAlertCount, forKey: "timer.lastAlertCount") } }
     @Published var lastStyle: TimerStyle { didSet { UserDefaults.standard.set(lastStyle.rawValue, forKey: "timer.lastStyle") } }
 
+    /// All bubbles tucked off screen (the menu bar shows a small indicator instead).
+    @Published var hidden: Bool { didSet { UserDefaults.standard.set(hidden, forKey: "timer.hidden") } }
+
     /// Timers whose finish sound is currently playing (or repeating).
     @Published private(set) var ringing: Set<UUID> = []
 
@@ -258,6 +261,7 @@ final class TimerStore: ObservableObject {
         lastAlert = AlertRepeat(rawValue: d.string(forKey: "timer.lastAlert") ?? "") ?? .once
         lastAlertCount = d.object(forKey: "timer.lastAlertCount") as? Int ?? 3
         lastStyle = TimerStyle(rawValue: d.string(forKey: "timer.lastStyle") ?? "") ?? .ring
+        hidden = d.bool(forKey: "timer.hidden")
         if let data = d.data(forKey: "timer.items"), let saved = try? JSONDecoder().decode([FocusTimer].self, from: data) {
             timers = saved
         }
@@ -283,6 +287,7 @@ final class TimerStore: ObservableObject {
         lastSound = t.sound
         lastAlert = t.alert
         lastAlertCount = t.alertCount
+        hidden = false                         // a new timer always shows itself
         timers.append(t)
         tick(chime: false)
     }
@@ -323,12 +328,19 @@ final class TimerStore: ObservableObject {
     func remove(_ id: UUID) {
         silence(id)
         timers.removeAll { $0.id == id }
+        if timers.isEmpty { hidden = false }
         tick(chime: false)
+    }
+
+    func toggleHidden() {
+        guard !timers.isEmpty || hidden else { return }
+        hidden.toggle()
     }
 
     func removeAll() {
         timers.map(\.id).forEach(silence)
         timers.removeAll()
+        hidden = false
         tick(chime: false)
     }
 
@@ -398,6 +410,7 @@ final class TimerStore: ObservableObject {
         for i in timers.indices where !timers[i].finished && !timers[i].isPaused && timers[i].endDate <= now {
             timers[i].finished = true
             if chime, playSound { ring(timers[i]) }
+            if chime { hidden = false }        // never let a finished timer go unnoticed
         }
 
         let running = timers.contains { !$0.finished && !$0.isPaused }

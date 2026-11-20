@@ -38,6 +38,12 @@ enum URLCommands {
             } else {
                 (NSApp.delegate as? AppDelegate)?.showTimerCreator()
             }
+        case "timers":
+            switch (q["value"] ?? q["action"] ?? "toggle").lowercased() {
+            case "hide": TimerStore.shared.hidden = true
+            case "show": TimerStore.shared.hidden = false
+            default: TimerStore.shared.toggleHidden()
+            }
         case "pin": focus.togglePinUnderCursor()
         case "unpin-all", "unpinall", "clear-pins": focus.clearPinned()
         case "deep": prefs.mode = .deep

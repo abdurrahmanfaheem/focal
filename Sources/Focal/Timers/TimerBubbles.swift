@@ -23,6 +23,12 @@ final class TimerBubbles {
         NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in self?.settle() }
             .store(in: &bag)
+        store.$hidden
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] hidden in self?.setHidden(hidden) }
+            .store(in: &bag)
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             NSWorkspace.shared.notificationCenter.publisher(for: name)
                 .sink { [weak self] _ in self?.settle() }
@@ -46,9 +52,29 @@ final class TimerBubbles {
             added.append(panel)
         }
         relayout(animated: true, skipping: Set(added.map(\.timerID)))
-        added.forEach { $0.appear() }
+        if store.hidden {
+            added.forEach { $0.tuck(toLeft: corner(of: $0).isLeft, animated: false) }
+        } else {
+            added.forEach { $0.appear() }
+        }
         // A changed checklist changes a bubble's height; measure again once SwiftUI has caught up.
         DispatchQueue.main.async { [weak self] in self?.relayout(animated: true) }
+    }
+
+    // MARK: Hide / show
+
+    /// Slides every bubble off its nearest screen edge, or glides them all back into their corners.
+    private func setHidden(_ hidden: Bool) {
+        if hidden {
+            for panel in panels.values { panel.tuck(toLeft: corner(of: panel).isLeft, animated: true) }
+        } else {
+            for panel in panels.values { panel.untuck(fromLeft: corner(of: panel).isLeft) }
+            relayout(animated: true)
+        }
+    }
+
+    private func corner(of panel: BubblePanel) -> ScreenCorner {
+        store.timers.first { $0.id == panel.timerID }?.corner ?? .topRight
     }
 
     private func settle() {
@@ -92,7 +118,7 @@ final class TimerBubbles {
                 panel.alignTrailing = !t.corner.isLeft
                 // A drag can only be in progress while the button is actually held down.
                 if panel.isDragging, NSEvent.pressedMouseButtons & 1 == 0 { panel.cancelDrag() }
-                guard !panel.isDragging else { continue }
+                guard !panel.isDragging, !panel.isTucked else { continue }
                 let frame = NSRect(x: x, y: y, width: size.width, height: size.height)
                 panel.move(to: frame, animated: animated && !fresh.contains(t.id))
             }
@@ -328,6 +354,49 @@ final class BubblePanel: NSPanel {
             break
         }
         super.sendEvent(event)
+    }
+
+    // MARK: Tuck away
+
+    private(set) var isTucked = false
+
+    /// Slides the bubble past the screen edge it's nearest to and fades it out.
+    func tuck(toLeft: Bool, animated: Bool) {
+        isTucked = true
+        lastTarget = nil
+        let shift = (frame.width + 40) * (toLeft ? -1 : 1)
+        let away = frame.offsetBy(dx: shift, dy: 0)
+        guard animated, isVisible else {
+            setFrame(away, display: false)
+            alphaValue = 0
+            orderOut(nil)
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.3
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.75, 0.4)
+            animator().setFrame(away, display: true)
+            animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self, self.isTucked else { return }
+            self.orderOut(nil)
+        })
+    }
+
+    /// Brings a tucked bubble back on screen, starting just past the edge; the next layout pass
+    /// then glides it into its corner.
+    func untuck(fromLeft: Bool) {
+        guard isTucked else { return }
+        isTucked = false
+        lastTarget = nil
+        if !isVisible {
+            alphaValue = 0
+            orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.3
+            animator().alphaValue = 1
+        }
     }
 
     /// Clears a drag that never received its mouse-up, and snaps the bubble back to its corner.

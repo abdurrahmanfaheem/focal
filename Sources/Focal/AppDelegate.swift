@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .togglePin: focus.togglePinUnderCursor()
         case .clearPins: focus.clearPinned()
         case .newTimer: statusBar?.showTimerCreator()
+        case .toggleTimers: TimerStore.shared.toggleHidden()
         case .switchMode: focus.switchMode()
         case .toggleExclude: focus.toggleExcludeFrontApp()
         case .toggleAppWide: prefs.appWide.toggle()

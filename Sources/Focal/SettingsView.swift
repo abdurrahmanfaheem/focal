@@ -437,6 +437,16 @@ private struct TimersPage: View {
                          ?? "⌥-click the menu bar icon")
                         .foregroundStyle(.secondary)
                 }
+                Toggle(isOn: $store.hidden) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hide timers")
+                        Text(prefs.shortcuts[ShortcutAction.toggleTimers.rawValue].map {
+                            "Slides them off screen. Press \($0.display) or click ⏱ in the menu bar to bring them back."
+                        } ?? "Slides them off screen. Click ⏱ in the menu bar to bring them back.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(store.timers.isEmpty && !store.hidden)
                 Toggle("Play a sound when a timer finishes", isOn: $store.playSound)
                 LabeledContent("Volume") {
                     HStack(spacing: 8) {
