@@ -200,6 +200,9 @@ final class TimerBubbles {
 final class BubbleUI: ObservableObject {
     @Published var expanded = false
     @Published var alignTrailing = true
+    /// Horizontal slide of the bubble *inside* its window when tucking away. The window itself never
+    /// moves, so the bubble is clipped at its own edge and can't spill onto a neighbouring display.
+    @Published var tuckOffset: CGFloat = 0
 }
 
 private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
@@ -360,43 +363,38 @@ final class BubblePanel: NSPanel {
 
     private(set) var isTucked = false
 
-    /// Slides the bubble past the screen edge it's nearest to and fades it out.
+    /// Slides the bubble out sideways toward the screen edge it's nearest to, then hides the window.
     func tuck(toLeft: Bool, animated: Bool) {
         isTucked = true
         lastTarget = nil
-        let shift = (frame.width + 40) * (toLeft ? -1 : 1)
-        let away = frame.offsetBy(dx: shift, dy: 0)
+        let away = (frame.width + 8) * (toLeft ? -1 : 1)
         guard animated, isVisible else {
-            setFrame(away, display: false)
-            alphaValue = 0
+            ui.tuckOffset = away
             orderOut(nil)
             return
         }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.3
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.75, 0.4)
-            animator().setFrame(away, display: true)
-            animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+        withAnimation(.timingCurve(0.5, 0, 0.75, 0.4, duration: 0.3)) { ui.tuckOffset = away }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
             guard let self, self.isTucked else { return }
             self.orderOut(nil)
-        })
+        }
     }
 
-    /// Brings a tucked bubble back on screen, starting just past the edge; the next layout pass
-    /// then glides it into its corner.
+    /// Brings a tucked bubble back: it slides in from the same edge it left by.
     func untuck(fromLeft: Bool) {
         guard isTucked else { return }
         isTucked = false
         lastTarget = nil
         if !isVisible {
-            alphaValue = 0
+            ui.tuckOffset = (frame.width + 8) * (fromLeft ? -1 : 1)
+            alphaValue = 1
             orderFrontRegardless()
         }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.3
-            animator().alphaValue = 1
+        DispatchQueue.main.async { [weak self] in
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { self?.ui.tuckOffset = 0 }
         }
+        // The window's shadow follows its contents; refresh it once the bubble has settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.invalidateShadow() }
     }
 
     /// Clears a drag that never received its mouse-up, and snaps the bubble back to its corner.
@@ -447,6 +445,7 @@ private struct BubbleView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: ui.alignTrailing ? .trailing : .leading)
+        .offset(x: ui.tuckOffset)
     }
 
     private static let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
