@@ -32,7 +32,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func updateHiddenItem(hidden: Bool, list: [FocusTimer], now: Date) {
-        guard hidden, !list.isEmpty else {
+        let hiddenOnes = hidden ? list : list.filter(\.isHidden)
+        guard !hiddenOnes.isEmpty else {
             if let item = hiddenItem { NSStatusBar.system.removeStatusItem(item) }
             hiddenItem = nil
             return
@@ -40,26 +41,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if hiddenItem == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             item.button?.target = self
-            item.button?.action = #selector(showTimers)
-            item.button?.toolTip = "Timers are hidden — click to show them"
+            item.button?.action = #selector(showTimersOverview)
+            item.button?.toolTip = "Hidden timers — click to see them all and bring them back"
             item.button?.image = NSImage(systemSymbolName: "timer", accessibilityDescription: "Hidden timers")?
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
             item.button?.imagePosition = .imageLeading
             hiddenItem = item
         }
-        // The soonest-ending running timer, or a count if none are counting down.
-        let running = list.filter { !$0.finished && !$0.isPaused }
+        // The soonest-ending hidden timer, or how many are hidden if none are counting down.
+        let running = hiddenOnes.filter { !$0.finished && !$0.isPaused }
         let title: String
         if let next = running.min(by: { $0.remaining(at: now) < $1.remaining(at: now) }) {
             title = TimeFormat.clock(next.remaining(at: now), longForm: next.duration >= 3600)
         } else {
-            title = "\(list.count)"
+            title = "\(hiddenOnes.count)"
         }
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: .small) + 1, weight: .medium)
         hiddenItem?.button?.attributedTitle = NSAttributedString(string: " " + title, attributes: [.font: font])
     }
 
-    @objc private func showTimers() { timers.hidden = false }
+    /// Opens the timers overview from the hidden-timers indicator if it's showing, else the main icon.
+    @objc func showTimersOverview() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            TimersOverview.shared.toggle(from: self.hiddenItem?.button ?? self.item.button)
+        }
+    }
     @objc private func toggleTimersHidden() { timers.toggleHidden() }
 
     func updateIcon() {
@@ -162,6 +169,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let row = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             row.image = Self.dot(t.theme.nsColor)
             let sub = NSMenu()
+            let shown = timers.isShown(t)
+            sub.addItem(timerEntry(shown ? "Hide Timer" : "Show Timer", shown ? "eye.slash" : "eye",
+                                   #selector(toggleOneHidden(_:)), t.id))
+            sub.addItem(.separator())
             if t.finished {
                 if timers.ringing.contains(t.id) {
                     sub.addItem(timerEntry("Stop Sound", "speaker.slash", #selector(silenceTimer(_:)), t.id))
@@ -197,6 +208,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             hide.toolTip = "Shortcut: \(s.display)"
         }
         menu.addItem(hide)
+        let hiddenCount = timers.hiddenTimers.count
+        if hiddenCount > 0, !timers.hidden {
+            menu.addItem(entry("Show \(hiddenCount) Hidden Timer\(hiddenCount == 1 ? "" : "s")", "eye", #selector(showAllTimers)))
+        }
+        let overview = entry("Timers Overview…", "rectangle.stack", #selector(showTimersOverview))
+        if let s = prefs.shortcuts[ShortcutAction.timersOverview.rawValue] { overview.toolTip = "Shortcut: \(s.display)" }
+        menu.addItem(overview)
         if list.count > 1 {
             menu.addItem(entry("Cancel All Timers", "xmark.circle", #selector(cancelAllTimers)))
         }
@@ -214,7 +232,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 let clock = TimeFormat.clock(t.remaining(at: now), longForm: t.duration >= 3600)
                 time = t.isPaused ? "\(clock)  (paused)" : clock
             }
-            let title = t.task.isEmpty ? time : "\(time)   \(t.task)"
+            var title = t.task.isEmpty ? time : "\(time)   \(t.task)"
+            if !timers.isShown(t) { title += "   (hidden)" }
             row.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
         }
     }
@@ -264,6 +283,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if let ids = sender.representedObject as? [UUID], ids.count == 2 { timers.toggleStep(ids[0], ids[1]) }
     }
     @objc private func cancelAllTimers() { timers.removeAll() }
+    @objc private func toggleOneHidden(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let t = timers.timers.first(where: { $0.id == id }) else { return }
+        timers.setTimerHidden(id, timers.isShown(t))
+    }
+    @objc private func showAllTimers() { timers.showAllTimers() }
 
     private func entry(_ title: String, _ symbol: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")

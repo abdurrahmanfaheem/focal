@@ -106,7 +106,7 @@ enum TintPreset: String, CaseIterable, Identifiable {
 // MARK: - Shortcuts
 
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
-    case toggle, peek, togglePin, clearPins, newTimer, toggleTimers, switchMode, toggleExclude, toggleAppWide, openSettings
+    case toggle, peek, togglePin, clearPins, newTimer, toggleTimers, hideTimerUnderPointer, timersOverview, switchMode, toggleExclude, toggleAppWide, openSettings
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -116,6 +116,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .clearPins: return "Unpin All Windows"
         case .newTimer: return "New Timer"
         case .toggleTimers: return "Hide / Show Timers"
+        case .hideTimerUnderPointer: return "Hide Timer Under Pointer"
+        case .timersOverview: return "Timers Overview"
         case .switchMode: return "Switch Deep / Ambient"
         case .toggleExclude: return "Ignore Current App"
         case .toggleAppWide: return "Highlight All App Windows"
@@ -130,6 +132,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .clearPins: return "Release every pinned window at once."
         case .newTimer: return "Open the timer popup from anywhere."
         case .toggleTimers: return "Slide every timer off screen, and bring them back."
+        case .hideTimerUnderPointer: return "Tuck away just the timer you're pointing at."
+        case .timersOverview: return "See every timer at a glance and bring hidden ones back."
         case .switchMode: return "Flip between the two focus modes."
         case .toggleExclude: return "Add or remove the frontmost app from Ignored Apps."
         case .toggleAppWide: return "Keep every window of the active app in focus."
@@ -281,19 +285,24 @@ final class Preferences: ObservableObject {
         let pinDefault = Shortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: hyper)
         let timerDefault = Shortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: hyper)
         let hideTimersDefault = Shortcut(keyCode: UInt32(kVK_ANSI_H), modifiers: hyper)
+        let hideOneDefault = Shortcut(keyCode: UInt32(kVK_ANSI_J), modifiers: hyper)
+        let overviewDefault = Shortcut(keyCode: UInt32(kVK_ANSI_L), modifiers: hyper)
         var keys: [String: Shortcut] = Self.load("shortcuts") ?? [
             ShortcutAction.toggle.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_F), modifiers: hyper),
             ShortcutAction.peek.rawValue: Shortcut(keyCode: UInt32(kVK_ANSI_P), modifiers: hyper),
             ShortcutAction.togglePin.rawValue: pinDefault,
             ShortcutAction.newTimer.rawValue: timerDefault,
             ShortcutAction.toggleTimers.rawValue: hideTimersDefault,
+            ShortcutAction.hideTimerUnderPointer.rawValue: hideOneDefault,
+            ShortcutAction.timersOverview.rawValue: overviewDefault,
         ]
         // Give existing setups each newly added default shortcut once, unless that combo is taken.
         let ud = UserDefaults.standard
         if ud.bool(forKey: "addedPinShortcut") { ud.set(true, forKey: "addedDefault.togglePin") }
         var changed = false
         for (action, shortcut) in [(ShortcutAction.togglePin, pinDefault), (.newTimer, timerDefault),
-                                   (.toggleTimers, hideTimersDefault)] {
+                                   (.toggleTimers, hideTimersDefault), (.hideTimerUnderPointer, hideOneDefault),
+                                   (.timersOverview, overviewDefault)] {
             let flag = "addedDefault.\(action.rawValue)"
             guard !ud.bool(forKey: flag) else { continue }
             ud.set(true, forKey: flag)

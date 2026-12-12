@@ -52,25 +52,39 @@ final class TimerBubbles {
             added.append(panel)
         }
         relayout(animated: true, skipping: Set(added.map(\.timerID)))
-        if store.hidden {
-            added.forEach { $0.tuck(toLeft: corner(of: $0).isLeft, animated: false) }
-        } else {
-            added.forEach { $0.appear() }
-        }
+        applyVisibility(added: Set(added.map(\.timerID)))
         // A changed checklist changes a bubble's height; measure again once SwiftUI has caught up.
         DispatchQueue.main.async { [weak self] in self?.relayout(animated: true) }
     }
 
     // MARK: Hide / show
 
-    /// Slides every bubble off its nearest screen edge, or glides them all back into their corners.
-    private func setHidden(_ hidden: Bool) {
-        if hidden {
-            for panel in panels.values { panel.tuck(toLeft: corner(of: panel).isLeft, animated: true) }
-        } else {
-            for panel in panels.values { panel.untuck(fromLeft: corner(of: panel).isLeft) }
-            relayout(animated: true)
+    /// "Hide all" switched on or off.
+    private func setHidden(_ hidden: Bool) { applyVisibility() }
+
+    /// Slides out every bubble that should be hidden (all of them, or just the ones hidden on their
+    /// own) and glides back the rest; the stacks close up or open out to match.
+    private func applyVisibility(added: Set<UUID> = []) {
+        var changed = false
+        for t in store.timers {
+            guard let panel = panels[t.id] else { continue }
+            let shown = store.isShown(t)
+            if added.contains(t.id) {
+                if shown { panel.appear() } else { panel.tuck(toLeft: t.corner.isLeft, animated: false) }
+            } else if !shown, !panel.isTucked {
+                panel.tuck(toLeft: t.corner.isLeft, animated: true)
+                changed = true
+            } else if shown, panel.isTucked {
+                panel.untuck(fromLeft: t.corner.isLeft)
+                changed = true
+            }
         }
+        if changed { relayout(animated: true) }
+    }
+
+    /// The timer whose bubble is under a point on screen (for "hide the timer under the pointer").
+    func timer(at point: CGPoint) -> UUID? {
+        panels.values.first { $0.isVisible && !$0.isTucked && $0.frame.contains(point) }?.timerID
     }
 
     private func corner(of panel: BubblePanel) -> ScreenCorner {
@@ -102,7 +116,7 @@ final class TimerBubbles {
         guard let fallback = NSScreen.main ?? NSScreen.screens.first else { return }
         let draggedID = preview?.id
         let gapHeight = draggedID.flatMap { panels[$0]?.idealSize.height } ?? 0
-        let groups = Dictionary(grouping: store.timers.filter { $0.id != draggedID }, by: Self.key)
+        let groups = Dictionary(grouping: store.timers.filter { $0.id != draggedID && store.isShown($0) }, by: Self.key)
         for (key, group) in groups {
             guard let first = group.first else { continue }
             let screen = NSScreen.screens.first { $0.timerDisplayID == first.displayID } ?? fallback
@@ -122,6 +136,16 @@ final class TimerBubbles {
                 let frame = NSRect(x: x, y: y, width: size.width, height: size.height)
                 panel.move(to: frame, animated: animated && !fresh.contains(t.id))
             }
+        }
+        // Hidden bubbles: park their windows in their corner so they slide back from the right place.
+        for t in store.timers where !store.isShown(t) {
+            guard let panel = panels[t.id], !panel.isVisible else { continue }
+            let screen = NSScreen.screens.first { $0.timerDisplayID == t.displayID } ?? fallback
+            let area = screen.visibleFrame.insetBy(dx: Self.margin, dy: Self.margin)
+            let size = panel.idealSize
+            panel.setFrame(NSRect(x: t.corner.isLeft ? area.minX : area.maxX - size.width,
+                                  y: t.corner.isTop ? area.maxY - size.height : area.minY,
+                                  width: size.width, height: size.height), display: false)
         }
         // A drag that lost its mouse-up (shouldn't happen, but never leave a bubble stranded).
         if let id = draggedID, let panel = panels[id], NSEvent.pressedMouseButtons & 1 == 0 {
@@ -225,6 +249,7 @@ final class BubblePanel: NSPanel {
 
     var isDragging: Bool { dragStartMouse != nil }
     var idealSize: NSSize {
+        host.layoutSubtreeIfNeeded()        // make sure SwiftUI has applied any pending change first
         let s = host.intrinsicContentSize
         if s.width > 1, s.height > 1, s.width.isFinite, s.height.isFinite { return s }
         let f = host.fittingSize
@@ -262,6 +287,10 @@ final class BubblePanel: NSPanel {
             addStep: { [weak self] in
                 guard let self else { return }
                 StepEditor.shared.show(for: self.timerID, from: self.host, edge: self.popoverEdge)
+            },
+            hide: { [weak self] in
+                guard let self else { return }
+                TimerStore.shared.setTimerHidden(self.timerID, true)
             },
             moreTime: { [weak self] in
                 guard let self else { return }
@@ -310,11 +339,16 @@ final class BubblePanel: NSPanel {
         lastTarget = frame
         guard frame != self.frame else { return }
         if animated, isVisible {
-            NSAnimationContext.runAnimationGroup { ctx in
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.32
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 1.15, 0.4, 1)
                 animator().setFrame(frame, display: true)
-            }
+            }, completionHandler: { [weak self] in
+                // If the animation was cut short, still end up exactly where (and how big) it should be.
+                guard let self, self.lastTarget == frame, self.frame != frame, !self.isDragging else { return }
+                self.setFrame(frame, display: true)
+                self.invalidateShadow()
+            })
         } else {
             setFrame(frame, display: true)
         }
@@ -405,8 +439,15 @@ final class BubblePanel: NSPanel {
     }
 
     private func toggleExpanded() {
+        let expanding = !ui.expanded
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { ui.expanded.toggle() }
-        DispatchQueue.main.async { [weak self] in self?.onLayoutChange?() }
+        // Opening: widen the window straight away (and re-check as the buttons settle) so they never
+        // appear clipped. Closing: the buttons stay on screen while they animate away, so only shrink
+        // the window once they've gone — shrinking early would cut them off for a moment.
+        let delays = expanding ? [0.0, 0.12, 0.35] : [0.3, 0.45]
+        for delay in delays {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.onLayoutChange?() }
+        }
         scheduleCollapse()
     }
 
@@ -429,6 +470,7 @@ struct BubbleActions {
     let tap: () -> Void
     let interacted: () -> Void
     let addStep: () -> Void
+    let hide: () -> Void
     let moreTime: () -> Void
 }
 
@@ -484,6 +526,12 @@ private struct BubbleView: View {
             // is just for ticking steps off.
             .contentShape(Rectangle())
             .onTapGesture { actions.tap() }
+            .contextMenu {
+                Button("Hide This Timer") { actions.hide() }
+                Button("Hide All Timers") { store.hidden = true }
+                Divider()
+                Button(t.finished ? "Close Timer" : "Cancel Timer") { store.remove(id) }
+            }
 
             if !t.checklist.isEmpty {
                 Rectangle()
@@ -582,6 +630,9 @@ private struct BubbleView: View {
             }
             CircleButton(symbol: "checklist", help: "Add a step", fg: fg, minimal: minimal) {
                 actions.addStep(); actions.interacted()
+            }
+            CircleButton(symbol: "eye.slash", help: "Hide this timer", fg: fg, minimal: minimal) {
+                actions.hide()
             }
             CircleButton(symbol: "xmark", help: t.finished ? "Close timer" : "Cancel timer", fg: fg, minimal: minimal) {
                 store.remove(id)

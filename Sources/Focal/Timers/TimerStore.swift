@@ -157,6 +157,8 @@ struct FocusTimer: Codable, Identifiable, Equatable {
     var finished = false
     /// The user has seen the finished timer (clicked it / stopped the sound), so it stops pulsing.
     var acknowledged = false
+    /// Tucked out of sight on its own (separately from "hide all").
+    var isHidden = false
     var corner: ScreenCorner = .topRight
     var displayID: UInt32?
     /// Stacking order within a corner; refreshed whenever the bubble is dropped somewhere.
@@ -196,6 +198,7 @@ struct FocusTimer: Codable, Identifiable, Equatable {
         pausedRemaining = try c.decodeIfPresent(TimeInterval.self, forKey: .pausedRemaining)
         finished = try c.decodeIfPresent(Bool.self, forKey: .finished) ?? false
         acknowledged = try c.decodeIfPresent(Bool.self, forKey: .acknowledged) ?? false
+        isHidden = try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
         corner = try c.decodeIfPresent(ScreenCorner.self, forKey: .corner) ?? .topRight
         displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
         placedAt = try c.decodeIfPresent(Date.self, forKey: .placedAt) ?? Date()
@@ -337,6 +340,27 @@ final class TimerStore: ObservableObject {
         hidden.toggle()
     }
 
+    // MARK: Hiding individual timers
+
+    /// Whether a timer's bubble is on screen right now.
+    func isShown(_ t: FocusTimer) -> Bool { !hidden && !t.isHidden }
+
+    var hiddenTimers: [FocusTimer] { timers.filter { !isShown($0) } }
+
+    func setTimerHidden(_ id: UUID, _ hide: Bool) {
+        if !hide, hidden {
+            // Coming back out of "hide all": bring just this one back, keep the rest tucked away.
+            for i in timers.indices where timers[i].id != id { timers[i].isHidden = true }
+            hidden = false
+        }
+        update(id) { $0.isHidden = hide }
+    }
+
+    func showAllTimers() {
+        for i in timers.indices where timers[i].isHidden { timers[i].isHidden = false }
+        hidden = false
+    }
+
     func removeAll() {
         timers.map(\.id).forEach(silence)
         timers.removeAll()
@@ -410,7 +434,10 @@ final class TimerStore: ObservableObject {
         for i in timers.indices where !timers[i].finished && !timers[i].isPaused && timers[i].endDate <= now {
             timers[i].finished = true
             if chime, playSound { ring(timers[i]) }
-            if chime { hidden = false }        // never let a finished timer go unnoticed
+            if chime {                          // never let a finished timer go unnoticed
+                hidden = false
+                timers[i].isHidden = false
+            }
         }
 
         let running = timers.contains { !$0.finished && !$0.isPaused }

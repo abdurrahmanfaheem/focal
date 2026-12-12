@@ -68,6 +68,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .clearPins: focus.clearPinned()
         case .newTimer: statusBar?.showTimerCreator()
         case .toggleTimers: TimerStore.shared.toggleHidden()
+        case .hideTimerUnderPointer:
+            if let id = TimerBubbles.shared.timer(at: NSEvent.mouseLocation) {
+                TimerStore.shared.setTimerHidden(id, true)
+            } else {
+                NSSound.beep()
+            }
+        case .timersOverview: statusBar?.showTimersOverview()
         case .switchMode: focus.switchMode()
         case .toggleExclude: focus.toggleExcludeFrontApp()
         case .toggleAppWide: prefs.appWide.toggle()
