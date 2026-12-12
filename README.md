@@ -6,7 +6,7 @@
 
 **[⬇ Download Focal for Mac](https://github.com/AbdurRahmanFaheem/focal/releases/latest)** · macOS 14 Sonoma or later · Apple Silicon and Intel
 
-<!-- Optional: add 1–2 sentences in your own words about why you built Focal. -->
+Focal is a free to use open source app intended to make your goals addicting! Set timers with themes and colours, smash off that to-do list, or even zone in with Focal blur. 
 
 ## Features
 
