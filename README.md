@@ -4,7 +4,7 @@
 
 ![Focal blurring everything except the active window](docs/screenshot.png)
 
-**[⬇ Download Focal for Mac](https://github.com/AbdurRahmanFaheem/focal/releases/latest)** · macOS 14 Sonoma or later · Apple Silicon and Intel
+**[⬇ Download Focal for Mac](https://github.com/abdurrahmanfaheem/focal/releases/latest)** · macOS 14 Sonoma or later · Apple Silicon and Intel
 
 Focal is a free to use open source app intended to make your goals addicting! Set timers with themes and colours, smash off that to-do list, or even zone in with Focal blur. 
 
@@ -21,7 +21,7 @@ Focal is a free to use open source app intended to make your goals addicting! Se
 
 ## Install
 
-1. Download `Focal.zip` from the [latest release](https://github.com/AbdurRahmanFaheem/focal/releases/latest) and double-click it to unzip.
+1. Download `Focal.zip` from the [latest release](https://github.com/abdurrahmanfaheem/focal/releases/latest) and double-click it to unzip.
 2. Drag **Focal.app** into your **Applications** folder and open it.
 3. The first time, macOS may say it can't check the app for malware, because it isn't signed with a paid Apple Developer ID. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
 4. Give Focal **Accessibility** access when asked (System Settings → Privacy & Security → Accessibility). It needs this to see which window is in front.
@@ -61,4 +61,4 @@ Swift, AppKit and SwiftUI, built with Swift Package Manager. No third-party libr
 
 ## Version history
 
-Focal has been built up one feature at a time since October 2026. See every step in the [commit history](https://github.com/AbdurRahmanFaheem/focal/commits/main) and the [releases](https://github.com/AbdurRahmanFaheem/focal/releases).
+Focal has been built up one feature at a time since October 2026. See every step in the [commit history](https://github.com/abdurrahmanfaheem/focal/commits/main) and the [releases](https://github.com/abdurrahmanfaheem/focal/releases).
