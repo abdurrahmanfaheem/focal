@@ -50,6 +50,7 @@ private struct TimerCreatorView: View {
     @State private var alertCount: Int
     @State private var style: TimerStyle
     @State private var showStyles = false
+    @State private var showWheel = false
     @State private var firstStyle: TimerStyle?   // leftmost tile showing in the style scroller
     @State private var steps: [ChecklistItem] = []
     @State private var newStep = ""
@@ -92,7 +93,7 @@ private struct TimerCreatorView: View {
 
             if showStyles { stylePicker }
 
-            DurationPicker(choice: $choice, tint: theme == .grey ? .gray : theme.color)
+            DurationPicker(choice: $choice, tint: theme == .grey ? .gray : theme.color, onTint: theme.onColor)
 
             TextField("What are you working on? (optional)", text: $task)
                 .textFieldStyle(.roundedBorder)
@@ -102,8 +103,11 @@ private struct TimerCreatorView: View {
             stepsEditor
 
             HStack(spacing: 9) {
-                ForEach(TimerTheme.allCases) { t in
-                    Button { theme = t } label: {
+                ForEach(TimerTheme.presets) { t in
+                    Button {
+                        theme = t
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showWheel = false }
+                    } label: {
                         Circle()
                             .fill(t == .grey ? AnyShapeStyle(.gray.opacity(0.35)) : AnyShapeStyle(t.color.gradient))
                             .overlay(Circle().strokeBorder(.primary.opacity(0.12)))
@@ -114,13 +118,17 @@ private struct TimerCreatorView: View {
                     .buttonStyle(.plain)
                     .help(t.title)
                 }
+                anyColourSwatch
                 Spacer()
             }
+
+            if showWheel, isCustom { ColourWheel(hex: customHex) }
 
             soundRow
 
             Button(action: start) {
                 Text("Start \(TimeFormat.short(seconds)) Timer")
+                    .foregroundStyle(theme.onColor)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -144,7 +152,33 @@ private struct TimerCreatorView: View {
 
 
     /// The bubble draws its icon white on the theme colour (Minimal uses the system label colour).
-    private var iconColor: Color { theme == .grey ? .primary : .white }
+    private var iconColor: Color { theme.foreground }
+
+    private var isCustom: Bool { if case .custom = theme { return true } else { return false } }
+
+    /// The rainbow swatch: picks your last custom colour and opens the wheel. Once chosen, the
+    /// colour shows in its centre.
+    private var anyColourSwatch: some View {
+        Button {
+            let open = isCustom ? !showWheel : true
+            if !isCustom { theme = .custom(store.lastCustomHex) }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showWheel = open }
+        } label: {
+            Circle()
+                .fill(ColourWheel.rainbow)
+                .overlay(isCustom ? Circle().fill(theme.color).padding(4) : nil)
+                .overlay(Circle().strokeBorder(.primary.opacity(0.12)))
+                .frame(width: 20, height: 20)
+                .padding(3)
+                .overlay(Circle().strokeBorder(theme.color, lineWidth: isCustom ? 2 : 0))
+        }
+        .buttonStyle(.plain)
+        .help("Any colour")
+    }
+
+    private var customHex: Binding<String> {
+        Binding(get: { theme.rawValue }, set: { theme = .custom($0) })
+    }
 
     /// The bubble's own background, so previews match what the timer will look like.
     @ViewBuilder

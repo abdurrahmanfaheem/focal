@@ -512,7 +512,7 @@ private struct BubbleView: View {
 
     private func bubble(_ t: FocusTimer) -> some View {
         let minimal = t.theme == .grey
-        let fg: Color = minimal ? .primary : .white
+        let fg = t.theme.foreground
         let left = t.remaining(at: store.now)
         let longForm = t.duration >= 3600
         let shape = Self.shape
@@ -598,7 +598,7 @@ private struct BubbleView: View {
         .background(background(t, minimal: minimal))
         .overlay(shape.strokeBorder(Color.white.opacity(minimal ? 0.12 : 0.22), lineWidth: 0.5))
         // Pulses until the user acknowledges it (clicks it or stops the sound).
-        .overlay(t.finished && !t.acknowledged ? DonePulse(color: minimal ? .primary : .white) : nil)
+        .overlay(t.finished && !t.acknowledged ? DonePulse(color: fg) : nil)
         .opacity(t.isPaused ? 0.8 : 1)
         .contentShape(shape)
         .fixedSize()

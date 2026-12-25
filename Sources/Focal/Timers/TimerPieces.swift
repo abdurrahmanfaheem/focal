@@ -40,6 +40,8 @@ struct DurationChoice: Equatable {
 struct DurationPicker: View {
     @Binding var choice: DurationChoice
     let tint: Color
+    /// Text on a control filled with the tint.
+    var onTint: Color = .white
 
     private static let presets = [5, 10, 15, 25, 45, 60]
 
@@ -70,7 +72,7 @@ struct DurationPicker: View {
                             .padding(.vertical, 5)
                             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(choice.minutes == m ? tint.opacity(0.9) : Color.primary.opacity(0.07)))
-                            .foregroundStyle(choice.minutes == m ? Color.white : Color.primary)
+                            .foregroundStyle(choice.minutes == m ? onTint : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -373,12 +375,14 @@ private struct MoreTimeView: View {
                     Text(t.task).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            DurationPicker(choice: $choice, tint: tint)
+            DurationPicker(choice: $choice, tint: tint, onTint: timer?.theme.onColor ?? .white)
             Button {
                 store.addTime(timerID, choice.seconds)
                 onDone()
             } label: {
-                Text("Continue for \(TimeFormat.short(choice.seconds))").frame(maxWidth: .infinity)
+                Text("Continue for \(TimeFormat.short(choice.seconds))")
+                    .foregroundStyle(timer?.theme.onColor ?? .white)
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .tint(tint)

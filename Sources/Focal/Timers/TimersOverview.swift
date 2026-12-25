@@ -82,7 +82,7 @@ private struct MiniBubble: View {
 
     var body: some View {
         let minimal = timer.theme == .grey
-        let fg: Color = minimal ? .primary : .white
+        let fg = timer.theme.foreground
         HStack(spacing: 8) {
             ProgressIcon(style: timer.style, fraction: timer.fractionLeft(at: store.now), color: fg,
                          paused: timer.isPaused, done: timer.finished,

@@ -4,8 +4,47 @@ import SwiftUI
 
 // Timers are a self-contained feature: nothing here touches the blur.
 
-enum TimerTheme: String, CaseIterable, Codable, Identifiable {
-    case blue, orange, pink, green, red, grey
+/// A timer's colour: one of the presets, or any colour the user picked. Saved as a plain string
+/// ("blue", "#14B8A6").
+enum TimerTheme: Equatable, RawRepresentable, Codable, Identifiable {
+    case blue, orange, pink, green, red, purple, grey
+    case custom(String)
+
+    static let presets: [TimerTheme] = [.blue, .orange, .pink, .green, .red, .purple, .grey]
+
+    var rawValue: String {
+        switch self {
+        case .blue: return "blue"
+        case .orange: return "orange"
+        case .pink: return "pink"
+        case .green: return "green"
+        case .red: return "red"
+        case .purple: return "purple"
+        case .grey: return "grey"
+        case .custom(let hex): return hex
+        }
+    }
+
+    /// A preset's name, or a hex colour with or without the "#".
+    init?(rawValue: String) {
+        if let preset = Self.presets.first(where: { $0.rawValue == rawValue }) {
+            self = preset
+        } else if let color = NSColor(hex: rawValue) {
+            self = .custom(color.hexString)
+        } else {
+            return nil
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        self = TimerTheme(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .blue
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
     var id: String { rawValue }
     var title: String { self == .grey ? "Minimal" : rawValue.capitalized }
 
@@ -16,12 +55,26 @@ enum TimerTheme: String, CaseIterable, Codable, Identifiable {
         case .pink: return NSColor(srgbRed: 1.00, green: 0.33, blue: 0.62, alpha: 1)
         case .green: return NSColor(srgbRed: 0.16, green: 0.73, blue: 0.42, alpha: 1)
         case .red: return NSColor(srgbRed: 0.95, green: 0.26, blue: 0.27, alpha: 1)
+        case .purple: return NSColor(srgbRed: 0.56, green: 0.33, blue: 0.96, alpha: 1)
         case .grey: return NSColor(srgbRed: 0.50, green: 0.50, blue: 0.53, alpha: 1)
+        case .custom(let hex): return NSColor(hex: hex) ?? .systemTeal
         }
     }
 
     var color: Color { Color(nsColor: nsColor) }
     var highlight: Color { Color(nsColor: nsColor.blended(withFraction: 0.22, of: .white) ?? nsColor) }
+
+    /// Text and icons on a control filled with this colour: white, or near-black on a light custom colour.
+    var onColor: Color { isLight ? Color(white: 0.12) : .white }
+
+    /// Text and icons on the bubble (Minimal sits on a neutral material, so it follows the system).
+    var foreground: Color { self == .grey ? .primary : onColor }
+
+    private var isLight: Bool {
+        guard case .custom = self, let c = nsColor.usingColorSpace(.sRGB) else { return false }
+        func linear(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent) > 0.45
+    }
 }
 
 enum ScreenCorner: String, Codable {
@@ -235,7 +288,17 @@ final class TimerStore: ObservableObject {
     @Published var playSound: Bool { didSet { UserDefaults.standard.set(playSound, forKey: "timer.playSound") } }
     /// 0…1, where 0.5 is the standard level.
     @Published var volume: Double { didSet { UserDefaults.standard.set(volume, forKey: "timer.volume") } }
-    @Published var lastTheme: TimerTheme { didSet { UserDefaults.standard.set(lastTheme.rawValue, forKey: "timer.lastTheme") } }
+    @Published var lastTheme: TimerTheme {
+        didSet {
+            UserDefaults.standard.set(lastTheme.rawValue, forKey: "timer.lastTheme")
+            if case .custom(let hex) = lastTheme {
+                lastCustomHex = hex
+                UserDefaults.standard.set(hex, forKey: "timer.lastCustomHex")
+            }
+        }
+    }
+    /// The colour the "any colour" swatch goes back to.
+    private(set) var lastCustomHex: String
     @Published var lastMinutes: Int { didSet { UserDefaults.standard.set(lastMinutes, forKey: "timer.lastMinutes") } }
     @Published var lastSound: TimerSound { didSet { UserDefaults.standard.set(lastSound.rawValue, forKey: "timer.lastSound") } }
     @Published var lastAlert: AlertRepeat { didSet { UserDefaults.standard.set(lastAlert.rawValue, forKey: "timer.lastAlert") } }
@@ -259,6 +322,7 @@ final class TimerStore: ObservableObject {
         playSound = d.object(forKey: "timer.playSound") as? Bool ?? true
         volume = d.object(forKey: "timer.volume") as? Double ?? 0.5
         lastTheme = TimerTheme(rawValue: d.string(forKey: "timer.lastTheme") ?? "") ?? .blue
+        lastCustomHex = d.string(forKey: "timer.lastCustomHex") ?? "#14B8A6"
         lastMinutes = d.object(forKey: "timer.lastMinutes") as? Int ?? 25
         lastSound = TimerSound(rawValue: d.string(forKey: "timer.lastSound") ?? "") ?? .glass
         lastAlert = AlertRepeat(rawValue: d.string(forKey: "timer.lastAlert") ?? "") ?? .once
