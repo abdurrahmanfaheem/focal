@@ -34,6 +34,13 @@ final class TimerBubbles {
                 .sink { [weak self] _ in self?.settle() }
                 .store(in: &bag)
         }
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .sink { [weak self] _ in self?.showOnAllDesktops() }
+            .store(in: &bag)
+    }
+
+    private func showOnAllDesktops() {
+        panels.values.forEach { $0.showOnAllDesktops() }
     }
 
     private func sync(_ timers: [FocusTimer]) {
@@ -92,8 +99,12 @@ final class TimerBubbles {
     }
 
     private func settle() {
+        showOnAllDesktops()
         relayout(animated: false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.relayout(animated: false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.showOnAllDesktops()
+            self?.relayout(animated: false)
+        }
     }
 
     /// Where a dragged bubble would land: a display, a corner, and a slot in that corner's stack.
@@ -274,7 +285,7 @@ final class BubblePanel: NSPanel {
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        showOnAllDesktops()
 
         let actions = BubbleActions(
             tap: { [weak self] in
@@ -310,6 +321,13 @@ final class BubblePanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    /// macOS can drop a long-lived window's "all desktops" setting, leaving it stuck on one desktop.
+    /// Clearing the setting before applying it again puts the window back on every desktop.
+    func showOnAllDesktops() {
+        collectionBehavior = []
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    }
 
     /// Popovers open toward the middle of the screen: below a top-corner bubble, above a bottom one.
     private var popoverEdge: NSRectEdge {
